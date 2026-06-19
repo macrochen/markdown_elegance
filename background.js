@@ -64,6 +64,8 @@ chrome.runtime.onInstalled.addListener(() => {
   console.log('Markdown 格式转换工具已安装');
 });
 
+
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'openIndexHtml') {
     chrome.tabs.create({ url: 'index.html' }, (tab) => {

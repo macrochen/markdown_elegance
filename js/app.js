@@ -3,6 +3,259 @@
 // 加载并执行脚本
 // 声明全局变量
 let editor, preview;
+let currentDirectoryHandle = null;
+let activeFilePath = '';
+let activeFileHandle = null;
+let savedFileContent = '';
+let hasUnsavedChanges = false;
+
+const SKIPPED_DIRECTORY_NAMES = new Set(['.git', 'node_modules']);
+
+function isMarkdownFile(name) {
+    return /\.(md|markdown)$/i.test(name);
+}
+
+function setFolderStatus(message, type = '') {
+    const status = document.getElementById('folderStatus');
+    if (!status) return;
+    status.textContent = message;
+    status.className = `folder-status${type ? ` ${type}` : ''}`;
+}
+
+function setCurrentFileInfo(message) {
+    const info = document.getElementById('currentFileInfo');
+    if (info) {
+        info.textContent = message;
+    }
+}
+
+function updateLocalFileState({ dirty = hasUnsavedChanges } = {}) {
+    hasUnsavedChanges = dirty;
+
+    const saveFileBtn = document.getElementById('saveFileBtn');
+    if (saveFileBtn) {
+        saveFileBtn.disabled = !activeFileHandle || !hasUnsavedChanges;
+    }
+
+    if (activeFilePath) {
+        setCurrentFileInfo(`当前文件：${activeFilePath}${hasUnsavedChanges ? '（未保存）' : ''}`);
+    } else {
+        setCurrentFileInfo('当前未打开本地文件');
+    }
+}
+
+function clearActiveLocalFile() {
+    activeFilePath = '';
+    activeFileHandle = null;
+    savedFileContent = '';
+    updateLocalFileState({ dirty: false });
+}
+
+function confirmDiscardUnsavedChanges() {
+    if (!hasUnsavedChanges) return true;
+    return confirm('当前本地文件有未保存修改，继续操作会丢失这些修改。确定继续吗？');
+}
+
+function createTreeRow({ name, icon, title, active = false }) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = `tree-row${active ? ' active' : ''}`;
+    row.title = title || name;
+
+    const iconEl = document.createElement('span');
+    iconEl.className = 'tree-icon';
+    iconEl.textContent = icon;
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'tree-name';
+    nameEl.textContent = name;
+
+    row.append(iconEl, nameEl);
+    return row;
+}
+
+async function getSortedDirectoryEntries(directoryHandle) {
+    const entries = [];
+    for await (const [name, handle] of directoryHandle.entries()) {
+        if (handle.kind === 'directory' && SKIPPED_DIRECTORY_NAMES.has(name)) {
+            continue;
+        }
+        if (handle.kind === 'file' && !isMarkdownFile(name)) {
+            continue;
+        }
+        entries.push({ name, handle });
+    }
+
+    entries.sort((a, b) => {
+        if (a.handle.kind !== b.handle.kind) {
+            return a.handle.kind === 'directory' ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true });
+    });
+
+    return entries;
+}
+
+async function buildDirectoryTree(directoryHandle, parentPath = '', depth = 0) {
+    const list = document.createElement('ul');
+    list.className = 'tree-list';
+
+    const entries = await getSortedDirectoryEntries(directoryHandle);
+    for (const entry of entries) {
+        const item = document.createElement('li');
+        item.className = 'tree-item';
+        const entryPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+
+        if (entry.handle.kind === 'directory') {
+            const row = createTreeRow({
+                name: entry.name,
+                icon: depth === 0 || activeFilePath.startsWith(`${entryPath}/`) ? '▾' : '▸',
+                title: entryPath
+            });
+            const childList = await buildDirectoryTree(entry.handle, entryPath, depth + 1);
+            childList.hidden = depth !== 0 && !activeFilePath.startsWith(`${entryPath}/`);
+
+            row.addEventListener('click', () => {
+                childList.hidden = !childList.hidden;
+                row.querySelector('.tree-icon').textContent = childList.hidden ? '▸' : '▾';
+            });
+
+            item.append(row, childList);
+        } else {
+            const row = createTreeRow({
+                name: entry.name,
+                icon: '◇',
+                title: entryPath,
+                active: activeFilePath === entryPath
+            });
+            row.addEventListener('click', () => loadMarkdownFile(entry.handle, entryPath));
+            item.append(row);
+        }
+
+        list.appendChild(item);
+    }
+
+    return list;
+}
+
+async function renderFileTree() {
+    const tree = document.getElementById('fileTree');
+    if (!tree || !currentDirectoryHandle) return;
+
+    tree.innerHTML = '<div class="file-tree-empty">正在读取文件夹...</div>';
+
+    try {
+        const list = await buildDirectoryTree(currentDirectoryHandle);
+        tree.innerHTML = '';
+        if (list.children.length === 0) {
+            tree.innerHTML = '<div class="file-tree-empty">这个文件夹里没有找到 Markdown 文件。</div>';
+            return;
+        }
+        tree.appendChild(list);
+    } catch (error) {
+        console.error('读取文件夹失败:', error);
+        tree.innerHTML = '<div class="file-tree-error">读取文件夹失败，请重新选择。</div>';
+    }
+}
+
+async function loadMarkdownFile(fileHandle, path) {
+    if (!confirmDiscardUnsavedChanges()) return;
+
+    try {
+        const file = await fileHandle.getFile();
+        const text = await file.text();
+        editor.value = text;
+        activeFilePath = path;
+        activeFileHandle = fileHandle;
+        savedFileContent = text;
+        updateLocalFileState({ dirty: false });
+        updatePreview();
+        await renderFileTree();
+    } catch (error) {
+        console.error('打开 Markdown 文件失败:', error);
+        alert('打开 Markdown 文件失败，请确认文件仍可访问。');
+    }
+}
+
+async function openLocalFolder() {
+    if (!('showDirectoryPicker' in window)) {
+        setFolderStatus('当前浏览器不支持文件夹目录读取，请使用新版 Chrome 打开。', 'file-tree-error');
+        return;
+    }
+
+    try {
+        if (!confirmDiscardUnsavedChanges()) return;
+
+        currentDirectoryHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        clearActiveLocalFile();
+        setFolderStatus(`已打开：${currentDirectoryHandle.name}`);
+        await renderFileTree();
+    } catch (error) {
+        if (error.name !== 'AbortError') {
+            console.error('选择文件夹失败:', error);
+            setFolderStatus('选择文件夹失败，请重试。', 'file-tree-error');
+        }
+    }
+}
+
+async function ensureWritePermission(fileHandle) {
+    const options = { mode: 'readwrite' };
+    if ((await fileHandle.queryPermission(options)) === 'granted') {
+        return true;
+    }
+    return (await fileHandle.requestPermission(options)) === 'granted';
+}
+
+async function saveActiveMarkdownFile() {
+    if (!activeFileHandle) {
+        alert('当前没有打开本地文件。');
+        return;
+    }
+
+    try {
+        const hasPermission = await ensureWritePermission(activeFileHandle);
+        if (!hasPermission) {
+            alert('没有写入权限，请重新选择文件夹并允许读写访问。');
+            return;
+        }
+
+        const writable = await activeFileHandle.createWritable();
+        await writable.write(editor.value);
+        await writable.close();
+
+        savedFileContent = editor.value;
+        updateLocalFileState({ dirty: false });
+        setFolderStatus(`已保存：${activeFilePath}`, 'file-tree-success');
+    } catch (error) {
+        console.error('保存 Markdown 文件失败:', error);
+        alert('保存 Markdown 文件失败，请确认文件仍可访问且有写入权限。');
+    }
+}
+
+function handleEditorInput() {
+    updatePreview();
+    if (activeFileHandle) {
+        updateLocalFileState({ dirty: editor.value !== savedFileContent });
+    }
+}
+
+function handleSaveShortcut(event) {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') {
+        return;
+    }
+    if (!activeFileHandle) {
+        return;
+    }
+
+    event.preventDefault();
+    saveActiveMarkdownFile();
+}
+
+function handleBeforeUnload(event) {
+    if (!hasUnsavedChanges) return;
+    event.preventDefault();
+    event.returnValue = '';
+}
 
 // 加载脚本函数修改
 function loadScript(url) {
@@ -105,6 +358,8 @@ async function initApp() {
             // 监听来自 content script 的消息
             chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 if (request.action === 'setMarkdown' && request.markdown) {
+                    if (!confirmDiscardUnsavedChanges()) return;
+                    clearActiveLocalFile();
                     editor.value = request.markdown;
                     updatePreview();
                 }
@@ -232,9 +487,12 @@ async function initApp() {
         const copyTextBtn = document.getElementById('copyTextBtn');
         const copyImageBtn = document.getElementById('copyImageBtn');
         const saveImageBtn = document.getElementById('saveImageBtn');
+        const removeEmptyLinesBtn = document.getElementById('removeEmptyLinesBtn');
         const fixFormatBtn = document.getElementById('fixFormatBtn');
         const saveDraftBtn = document.getElementById('saveDraftBtn');
         const manageDraftsBtn = document.getElementById('manageDraftsBtn');
+        const openFolderBtn = document.getElementById('openFolderBtn');
+        const saveFileBtn = document.getElementById('saveFileBtn');
         const closeModalBtn = document.querySelector('.close-modal');
         const draftsModal = document.getElementById('draftsModal');
         
@@ -244,6 +502,10 @@ async function initApp() {
         if (fixFormatBtn) {
             fixFormatBtn.removeEventListener('click', window.fixAndCopyMarkdown);
             fixFormatBtn.addEventListener('click', window.fixAndCopyMarkdown);
+        }
+        if (removeEmptyLinesBtn) {
+            removeEmptyLinesBtn.removeEventListener('click', window.removeEmptyLines);
+            removeEmptyLinesBtn.addEventListener('click', window.removeEmptyLines);
         }
         
         copyTextBtn.addEventListener('click', window.copyAsText);
@@ -258,6 +520,15 @@ async function initApp() {
         if (manageDraftsBtn) {
             manageDraftsBtn.removeEventListener('click', window.manageDrafts);
             manageDraftsBtn.addEventListener('click', window.manageDrafts);
+        }
+        if (openFolderBtn) {
+            openFolderBtn.removeEventListener('click', openLocalFolder);
+            openFolderBtn.addEventListener('click', openLocalFolder);
+        }
+        if (saveFileBtn) {
+            saveFileBtn.removeEventListener('click', saveActiveMarkdownFile);
+            saveFileBtn.addEventListener('click', saveActiveMarkdownFile);
+            saveFileBtn.disabled = true;
         }
         if (closeModalBtn) {
             closeModalBtn.addEventListener('click', window.closeDraftsModal);
@@ -284,8 +555,12 @@ async function initApp() {
             }
         }
 
-        editor.removeEventListener('input', updatePreview);
-        editor.addEventListener('input', updatePreview);
+        editor.removeEventListener('input', handleEditorInput);
+        editor.addEventListener('input', handleEditorInput);
+        document.removeEventListener('keydown', handleSaveShortcut);
+        document.addEventListener('keydown', handleSaveShortcut);
+        window.removeEventListener('beforeunload', handleBeforeUnload);
+        window.addEventListener('beforeunload', handleBeforeUnload);
         
         const themeSelect = document.getElementById('themeSelect');
         themeSelect.removeEventListener('change', updateTheme);
@@ -300,6 +575,7 @@ async function initApp() {
             setTimeout(async () => {
                 const text = await navigator.clipboard.readText();
                 if (text && !editor.value) {
+                    clearActiveLocalFile();
                     editor.value = text;
                     // 自动修复格式（可选，但既然为了方便，可以顺便修复一下）
                     // editor.value = formatMarkdown(text); 
@@ -737,6 +1013,9 @@ window.fixAndCopyMarkdown = async function() {
         
         // 更新编辑器内容
         editor.value = newText;
+        if (activeFileHandle) {
+            updateLocalFileState({ dirty: editor.value !== savedFileContent });
+        }
         // 触发预览更新
         updatePreview();
         
@@ -747,6 +1026,28 @@ window.fixAndCopyMarkdown = async function() {
     } catch (err) {
         console.error('修复格式失败:', err);
         alert('修复格式失败');
+    }
+}
+
+// 添加删减多余空行函数
+window.removeEmptyLines = function() {
+    if (!editor) return;
+    try {
+        const text = editor.value;
+        // 将多个连续换行（允许中间有空白符）替换为单个换行
+        const newText = text.replace(/\n[ \t\r]*\n+/g, '\n');
+        
+        // 更新编辑器内容
+        editor.value = newText;
+        if (activeFileHandle) {
+            updateLocalFileState({ dirty: editor.value !== savedFileContent });
+        }
+        // 触发预览更新
+        updatePreview();
+        
+    } catch (err) {
+        console.error('删减空行失败:', err);
+        alert('删减空行失败');
     }
 }
 
@@ -856,6 +1157,8 @@ window.renderDraftsList = function() {
 
 window.loadDraft = function(id) {
     try {
+        if (!confirmDiscardUnsavedChanges()) return;
+
         const dataStr = localStorage.getItem(id);
         if (!dataStr) {
             alert('找不到该草稿');
@@ -863,6 +1166,7 @@ window.loadDraft = function(id) {
         }
         const data = JSON.parse(dataStr);
         if (confirm('加载草稿将覆盖当前编辑器内容，确定要继续吗？')) {
+            clearActiveLocalFile();
             editor.value = data.content;
             updatePreview();
             window.closeDraftsModal();
@@ -886,3 +1190,5 @@ if (document.readyState === 'loading') {
 } else {
     initApp();
 }
+
+// ====== TTS 语音朗读功能 ======
