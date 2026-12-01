@@ -369,6 +369,7 @@ async function initApp() {
         console.log('开始加载依赖库...');
         await loadScript('lib/marked.min.js');
         await loadScript('lib/html2canvas.min.js');
+        await loadScript('lib/jspdf.umd.min.js');
         await loadScript('lib/highlight/highlight.min.js');
         // 加载语言包
         await loadScript('lib/highlight/languages/go.min.js');
@@ -397,6 +398,9 @@ async function initApp() {
         }
         if (typeof window.katex === 'undefined') {
             console.error('KaTeX 加载失败，公式将无法渲染');
+        }
+        if (!window.jspdf || !window.jspdf.jsPDF) {
+            console.error('jsPDF 加载失败，PDF 导出将不可用');
         }
 
         // 初始化 highlight.js
@@ -493,6 +497,9 @@ async function initApp() {
         const manageDraftsBtn = document.getElementById('manageDraftsBtn');
         const openFolderBtn = document.getElementById('openFolderBtn');
         const saveFileBtn = document.getElementById('saveFileBtn');
+        const exportMenu = document.getElementById('exportMenu');
+        const exportPdfBtn = document.getElementById('exportPdfBtn');
+        const exportPdfMenu = document.getElementById('exportPdfMenu');
         const closeModalBtn = document.querySelector('.close-modal');
         const draftsModal = document.getElementById('draftsModal');
         
@@ -529,6 +536,36 @@ async function initApp() {
             saveFileBtn.removeEventListener('click', saveActiveMarkdownFile);
             saveFileBtn.addEventListener('click', saveActiveMarkdownFile);
             saveFileBtn.disabled = true;
+        }
+
+        // PDF 导出菜单
+        if (exportPdfBtn && exportPdfMenu) {
+            exportPdfBtn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                const willShow = exportPdfMenu.hidden;
+                exportPdfMenu.hidden = !willShow;
+                exportPdfBtn.setAttribute('aria-expanded', String(willShow));
+            });
+
+            exportPdfMenu.addEventListener('click', (event) => {
+                const target = event.target.closest('button[data-export]');
+                if (!target) return;
+                exportPdfMenu.hidden = true;
+                exportPdfBtn.setAttribute('aria-expanded', 'false');
+
+                if (target.dataset.export === 'file') {
+                    window.exportAsPdfFile();
+                } else if (target.dataset.export === 'clipboard') {
+                    window.copyDocumentToClipboard();
+                }
+            });
+
+            document.addEventListener('click', (event) => {
+                if (!exportMenu.contains(event.target)) {
+                    exportPdfMenu.hidden = true;
+                    exportPdfBtn.setAttribute('aria-expanded', 'false');
+                }
+            });
         }
         if (closeModalBtn) {
             closeModalBtn.addEventListener('click', window.closeDraftsModal);
@@ -885,6 +922,271 @@ window.saveAsImage = async function() {
         alert('保存图片失败');
     }
 }
+
+// ====== 导出 PDF（基于“样式预览”中渲染后的 HTML 文档） ======
+const PDF_PAGE = { width: 210, height: 297, margin: 10 }; // A4 纵向，单位 mm
+const PDF_RENDER_WIDTH = 794; // 96dpi 下的 A4 内容宽度
+const PDF_RENDER_SCALE = 2;
+
+// 生成导出用的文件名：优先取当前打开的 md 文件名，其次取正文第一行标题
+function getExportBaseName() {
+    let base = '';
+    if (activeFilePath) {
+        base = activeFilePath.split('/').pop().replace(/\.(md|markdown)$/i, '');
+    }
+    if (!base && editor) {
+        const firstLine = editor.value.split('\n').map(line => line.trim()).find(Boolean) || '';
+        base = firstLine.replace(/^#+\s*/, '').replace(/[*`>]/g, '').trim().slice(0, 30);
+    }
+    return (base || '吉光片语').replace(/[\\/:*?"<>|：？＊＂＜＞｜＼]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+// 克隆一份“样式预览”，按导出宽度重新排版（不影响页面上显示的内容）
+async function createExportClone(width, options = {}) {
+    const source = document.querySelector('.preview-container');
+    if (!source) return null;
+
+    const container = source.cloneNode(true);
+    const header = container.querySelector('.window-header');
+    if (header) header.remove();
+
+    const previewEl = container.querySelector('#preview');
+    const includeThinking = document.getElementById('includeThinking').checked;
+    const onlyThinking = document.getElementById('onlyThinking').checked;
+
+    if (previewEl) {
+        if (onlyThinking) {
+            const thinkingSections = previewEl.querySelectorAll('.thinking-section');
+            previewEl.innerHTML = '';
+            thinkingSections.forEach(section => previewEl.appendChild(section));
+        } else if (!includeThinking) {
+            previewEl.querySelectorAll('.thinking-section').forEach(el => el.remove());
+        }
+    }
+
+    Object.assign(container.style, {
+        position: 'fixed',
+        left: '-10000px',
+        top: '0',
+        width: `${width}px`,
+        maxWidth: 'none',
+        height: 'auto',
+        margin: '0',
+        border: 'none',
+        borderRadius: '0',
+        boxShadow: 'none',
+        overflow: 'visible',
+        resize: 'none',
+        zIndex: '-1'
+    });
+
+    // PDF 用白纸底色，避免打印时大面积铺色，也让分页处不留色带
+    if (options.background) {
+        container.style.background = options.background;
+    }
+
+    document.body.appendChild(container);
+
+    if (document.fonts && document.fonts.ready) {
+        try { await document.fonts.ready; } catch (e) { /* 忽略字体等待失败 */ }
+    }
+    await new Promise(resolve => setTimeout(resolve, 80));
+
+    return container;
+}
+
+// 收集自然分页点（段落、标题、代码块等的底部位置），尽量避免把一行切到两页
+function collectCutCandidates(container) {
+    const containerRect = container.getBoundingClientRect();
+    const top = containerRect.top;
+    const total = containerRect.height || container.scrollHeight;
+    const points = [];
+
+    container.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,table,tr,hr,figure,img,ul,ol,div').forEach(el => {
+        const bottom = el.getBoundingClientRect().bottom - top;
+        if (bottom > 0 && bottom < total) points.push(bottom);
+    });
+
+    points.sort((a, b) => a - b);
+    return { points, total };
+}
+
+// 把渲染结果画成画布，并按 A4 分页
+function sliceCanvasToPdf(canvas, pdf, cutInfo) {
+    const contentWidth = PDF_PAGE.width - PDF_PAGE.margin * 2;
+    const contentHeight = PDF_PAGE.height - PDF_PAGE.margin * 2;
+    const pxPerMm = canvas.width / contentWidth;
+    const pageSlicePx = Math.floor(contentHeight * pxPerMm);
+    const ratio = cutInfo && cutInfo.total ? canvas.height / cutInfo.total : 1;
+    const candidates = cutInfo ? cutInfo.points.map(p => Math.round(p * ratio)) : [];
+
+    let offsetY = 0;
+    let pageIndex = 0;
+
+    while (offsetY < canvas.height) {
+        let sliceHeight = Math.min(pageSlicePx, canvas.height - offsetY);
+
+        if (offsetY + sliceHeight < canvas.height) {
+            const idealCut = offsetY + sliceHeight;
+            const minCut = offsetY + Math.floor(pageSlicePx * 0.7);
+            let bestCut = 0;
+            for (const point of candidates) {
+                if (point > minCut && point <= idealCut && point > bestCut) bestCut = point;
+            }
+            if (bestCut) sliceHeight = bestCut - offsetY;
+        }
+
+        const slice = document.createElement('canvas');
+        slice.width = canvas.width;
+        slice.height = sliceHeight;
+
+        const ctx = slice.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, slice.width, slice.height);
+        ctx.drawImage(canvas, 0, offsetY, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
+
+        if (pageIndex > 0) pdf.addPage();
+        pdf.addImage(
+            slice.toDataURL('image/png'),
+            'PNG',
+            PDF_PAGE.margin,
+            PDF_PAGE.margin,
+            contentWidth,
+            sliceHeight / pxPerMm
+        );
+
+        offsetY += sliceHeight;
+        pageIndex += 1;
+    }
+
+    return pageIndex;
+}
+
+// 选项一：直接导出一个 PDF 文件
+window.exportAsPdfFile = async function() {
+    const jsPDFCtor = window.jspdf && window.jspdf.jsPDF;
+    if (!jsPDFCtor) {
+        alert('PDF 组件还没加载好，请刷新页面后重试。');
+        return;
+    }
+    if (!editor || !editor.value.trim()) {
+        alert('没有可以导出的内容');
+        return;
+    }
+
+    const originalText = document.getElementById('exportPdfBtn')?.textContent;
+    let container = null;
+
+    try {
+        const button = document.getElementById('exportPdfBtn');
+        if (button) {
+            button.disabled = true;
+            button.textContent = '正在生成…';
+        }
+
+        container = await createExportClone(PDF_RENDER_WIDTH, { background: '#ffffff' });
+        if (!container) throw new Error('找不到预览容器');
+
+        const cutInfo = collectCutCandidates(container);
+        const canvas = await html2canvas(container, {
+            backgroundColor: null,
+            scale: PDF_RENDER_SCALE,
+            logging: false,
+            useCORS: true,
+            allowTaint: true,
+            windowWidth: PDF_RENDER_WIDTH,
+            width: PDF_RENDER_WIDTH,
+            height: container.scrollHeight
+        });
+
+        container.remove();
+        container = null;
+
+        const pdf = new jsPDFCtor({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+        const pages = sliceCanvasToPdf(canvas, pdf, cutInfo);
+        pdf.save(`${getExportBaseName()}.pdf`);
+        console.log(`PDF 已生成，共 ${pages} 页`);
+    } catch (err) {
+        console.error('导出 PDF 失败:', err);
+        alert('导出 PDF 失败：' + (err && err.message ? err.message : '未知错误'));
+    } finally {
+        if (container) container.remove();
+        const button = document.getElementById('exportPdfBtn');
+        if (button) {
+            button.disabled = false;
+            button.textContent = originalText || '导出 PDF ▾';
+        }
+    }
+};
+
+// 选项二：复制一份保留排版的文档到剪贴板（浏览器不允许把 PDF 文件放进剪贴板）
+const CLIPBOARD_STYLE_PROPS = [
+    'color', 'background-color', 'font-family', 'font-size', 'font-weight', 'font-style',
+    'line-height', 'letter-spacing', 'text-align', 'text-indent', 'text-decoration-line',
+    'margin-top', 'margin-bottom', 'margin-left', 'margin-right',
+    'padding-top', 'padding-bottom', 'padding-left', 'padding-right',
+    'border-top', 'border-bottom', 'border-left', 'border-right', 'border-radius',
+    'list-style-type', 'vertical-align', 'white-space', 'tab-size', 'border-collapse'
+];
+
+function inlineComputedStyles(root) {
+    const nodes = [root, ...root.querySelectorAll('*')];
+    nodes.forEach(node => {
+        const computed = getComputedStyle(node);
+        let css = '';
+        for (const prop of CLIPBOARD_STYLE_PROPS) {
+            const value = computed.getPropertyValue(prop);
+            if (!value || value === 'normal' || value === 'auto' || value === 'none') continue;
+            css += `${prop}:${value};`;
+        }
+        node.setAttribute('style', css);
+        node.removeAttribute('class');
+        if (node.tagName === 'IMG') {
+            const src = node.getAttribute('src') || '';
+            if (src && !src.startsWith('data:')) node.setAttribute('src', new URL(src, location.href).href);
+        }
+    });
+}
+
+window.copyDocumentToClipboard = async function() {
+    if (!editor || !editor.value.trim()) {
+        alert('没有可以复制的内容');
+        return;
+    }
+
+    let container = null;
+
+    try {
+        container = await createExportClone(760);
+        if (!container) throw new Error('找不到预览容器');
+
+        const previewEl = container.querySelector('#preview');
+        if (!previewEl) throw new Error('找不到预览内容');
+
+        inlineComputedStyles(previewEl);
+        const bodyHtml = previewEl.outerHTML;
+        const plainText = previewEl.innerText;
+
+        container.remove();
+        container = null;
+
+        const wrapperStyle = "font-family:'Noto Serif SC',serif;font-size:16px;line-height:1.8;color:#2c3e50;background-color:#ffffff;padding:24px 28px;";
+        const html = `<html><head><meta charset="utf-8"></head><body><!--StartFragment--><div style="${wrapperStyle}">${bodyHtml}</div><!--EndFragment--></body></html>`;
+
+        await navigator.clipboard.write([
+            new ClipboardItem({
+                'text/html': new Blob([html], { type: 'text/html' }),
+                'text/plain': new Blob([plainText], { type: 'text/plain' })
+            })
+        ]);
+
+        alert('已复制排版好的文档到剪贴板，可直接粘贴到 Word、飞书文档、邮件等地方。\n\n提示：浏览器不允许把 PDF 文件本身放进剪贴板，所以这里是带格式的富文本；需要 .pdf 文件请选择“下载 PDF 文件”。');
+    } catch (err) {
+        console.error('复制排版文档失败:', err);
+        container?.remove();
+        alert('复制失败，请尝试“下载 PDF 文件”或“复制为图片”。');
+    }
+};
 
 // 主题相关代码
 const themes = {

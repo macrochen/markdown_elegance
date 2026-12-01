@@ -24,6 +24,7 @@
       "resources": [
         "lib/marked.min.js",
         "lib/html2canvas.min.js",
+        "lib/jspdf.umd.min.js",
         "index.html",
         "js/app.js",
         "css/style.css"

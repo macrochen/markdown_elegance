@@ -17,6 +17,7 @@
 ### 主要功能
 - 一键将 Markdown 格式转换为干净的纯文本
 - 将 Markdown 内容转换为精美的图片
+- 导出渲染后的排版文档为 PDF（可下载文件，或复制为富文本粘贴到其他文档）
 - 支持多种主题样式（晚霞、海洋、森林、薰衣草、蜜桃）
 - 实时预览功能
 - 简洁直观的操作界面
@@ -36,6 +37,7 @@
    - 点击"复制为纯文本"将移除所有 Markdown 标记
    - 点击"复制为图片"将内容转换为精美图片
    - 点击"保存为图片"将图片保存到本地
+   - 点击"导出 PDF"，选择"下载 PDF 文件"（A4 自动分页）或"复制到剪贴板"（粘贴到 Word / 飞书文档 / 邮件时保留排版）
 
 ### 注意事项
 - 使用"复制为图片"功能时会打开新标签页
@@ -52,6 +54,7 @@ Markdown Converter is a simple yet powerful tool that helps you convert Markdown
 ### Features
 - Convert Markdown to clean plain text with one click
 - Transform Markdown content into beautiful images
+- Export the rendered document as PDF (download a file, or copy rich text into other apps)
 - Multiple theme styles (Sunset, Ocean, Forest, Lavender, Peach)
 - Real-time preview
 - Clean and intuitive interface
@@ -75,4 +78,5 @@ Markdown Converter is a simple yet powerful tool that helps you convert Markdown
 ### Notes
 - "Copy as Image" function will open a new tab
 - Images are saved in PNG format
+- PDF export renders the styled preview (not the raw Markdown); a real .pdf file cannot be written to the clipboard by the browser, so the clipboard option gives formatted rich text instead
 - Customizable theme styles available
