@@ -10,6 +10,51 @@ let savedFileContent = '';
 let hasUnsavedChanges = false;
 
 const SKIPPED_DIRECTORY_NAMES = new Set(['.git', 'node_modules']);
+const SIDEBAR_STORAGE_KEY = 'markdownElegance.sidebarCollapsed';
+
+function setSidebarCollapsed(collapsed, { persist = true } = {}) {
+    const shell = document.querySelector('.app-shell');
+    if (!shell) return;
+    shell.classList.toggle('sidebar-collapsed', collapsed);
+
+    if (persist) {
+        try {
+            localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0');
+        } catch (error) {
+            console.warn('保存侧边栏状态失败:', error);
+        }
+    }
+}
+
+function initSidebarToggle() {
+    const shell = document.querySelector('.app-shell');
+    if (!shell) return;
+
+    let collapsed = false;
+    try {
+        collapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+    } catch (error) {
+        collapsed = false;
+    }
+    setSidebarCollapsed(collapsed, { persist: false });
+
+    const collapseBtn = document.getElementById('collapseSidebarBtn');
+    const expandBtn = document.getElementById('expandSidebarBtn');
+
+    if (collapseBtn) {
+        collapseBtn.addEventListener('click', () => setSidebarCollapsed(true));
+    }
+    if (expandBtn) {
+        expandBtn.addEventListener('click', () => setSidebarCollapsed(false));
+    }
+
+    document.addEventListener('keydown', (event) => {
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') {
+            event.preventDefault();
+            setSidebarCollapsed(!shell.classList.contains('sidebar-collapsed'));
+        }
+    });
+}
 
 function isMarkdownFile(name) {
     return /\.(md|markdown)$/i.test(name);
@@ -336,6 +381,9 @@ async function initApp() {
         editor = document.getElementById('editor');
         preview = document.getElementById('preview');
 
+        // 左侧文件夹面板的收起/展开
+        initSidebarToggle();
+
         // 添加选中即复制功能
         if (preview) {
             preview.addEventListener('mouseup', async (e) => {
@@ -658,6 +706,10 @@ function formatMarkdown(text) {
     // 特殊符号：括号（全/半）、单引号（全/半）、双引号（全）
     const specialSymbolsRegex = /[()（）'‘’“”]/;
 
+    // 句末标点：闭合 ** 左侧若是标点、右侧又紧跟普通字符，CommonMark 不认这是加粗
+    const sentencePunctChars = '。，、；：！？,.;:!?…—';
+    const trailingPunctRegex = /[。，、；：！？,.;:!?…—]+$/;
+
     // 使用正则表达式匹配 **内容**
     // (?!\*) 确保不会误匹配 *** 这种水平分割线
     return processedText.replace(/\*\*(?!\*)(.+?)\*\*/g, (match, content, offset, fullText) => {
@@ -703,7 +755,28 @@ function formatMarkdown(text) {
             }
         }
         
-        return prefix + '**' + trimmedContent + '**' + suffix;
+        // 4. 修正闭合 ** 的位置（语法合法性）
+        // CommonMark 的规则：闭合分隔符左侧是标点、右侧紧跟非空白且非标点的字符时，
+        // 这一对 ** 不会被识别为加粗，页面上就会原样显示星号。
+        // 例如 "**……付款。**2020年" 解析失败，改成 "**……付款**。2020年" 即可正常加粗。
+        let boldContent = trimmedContent;
+        let tailPunct = '';
+        const endOffset = offset + match.length;
+        const charAfterBold = endOffset < fullText.length ? fullText[endOffset] : '';
+        if (charAfterBold && !/\s/.test(charAfterBold) && sentencePunctChars.indexOf(charAfterBold) === -1) {
+            // 4.1 句末标点（。，、；：！？等）可以安全移到 ** 之外，使闭合分隔符左侧变成普通文字
+            const tailMatch = boldContent.match(trailingPunctRegex);
+            if (tailMatch && tailMatch[0].length < boldContent.length) {
+                tailPunct = tailMatch[0];
+                boldContent = boldContent.slice(0, boldContent.length - tailPunct.length).replace(/\s+$/, '');
+                // 标点被移出后，句子实际以标点收尾；标点后紧跟中文时不再补空格，避免中文之间出现空隙
+                if (isCJK(charAfterBold)) suffix = '';
+            }
+            // 4.2 引号、括号这类标点不能外移（会破坏配对的语义），改用空格断开
+            if (!tailPunct && !suffix && /[\p{P}]$/u.test(boldContent)) suffix = ' ';
+        }
+
+        return prefix + '**' + boldContent + '**' + tailPunct + suffix;
     });
 }
 

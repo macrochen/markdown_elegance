@@ -365,11 +365,15 @@
     <aside class="folder-sidebar" aria-label="本地文件夹目录">
         <div class="folder-sidebar-header">
             <h2>FOLDERS</h2>
-            <button id="openFolderBtn" type="button" title="打开本地文件夹">打开文件夹</button>
+            <div class="folder-sidebar-actions">
+                <button id="openFolderBtn" type="button" title="打开本地文件夹">打开文件夹</button>
+                <button id="collapseSidebarBtn" class="sidebar-collapse-btn" type="button" title="收起文件夹面板（Ctrl/⌘ + B）" aria-label="收起文件夹面板">‹</button>
+            </div>
         </div>
         <div id="folderStatus" class="folder-status">选择一个本地文件夹后，可在这里打开 Markdown 文件。</div>
         <div id="fileTree" class="file-tree" aria-live="polite"></div>
     </aside>
+    <button id="expandSidebarBtn" class="sidebar-expand-pill" type="button" title="展开文件夹面板（Ctrl/⌘ + B）" aria-label="展开文件夹面板">文件夹 ›</button>
     <main class="main-panel">
     <h1 style="text-align: center; font-family: 'Noto Serif SC', serif;">吉光片语</h1>
         <div class="controls">

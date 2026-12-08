@@ -79,6 +79,58 @@ pre code {
     background: #f8fafc;
 }
 
+.folder-sidebar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.folder-sidebar-header .sidebar-collapse-btn {
+    width: 30px;
+    padding: 0;
+    font-size: 18px;
+    line-height: 1;
+    color: #606870;
+}
+
+/* 收起侧边栏 */
+.app-shell.sidebar-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.app-shell.sidebar-collapsed .folder-sidebar {
+    display: none;
+}
+
+.sidebar-expand-pill {
+    display: none;
+    position: fixed;
+    top: 12px;
+    left: 0;
+    z-index: 1500;
+    align-items: center;
+    gap: 4px;
+    height: 30px;
+    padding: 0 10px 0 9px;
+    border: 1px solid #c8ced6;
+    border-left: 0;
+    border-radius: 0 6px 6px 0;
+    background: #fff;
+    color: #30363d;
+    font-size: 13px;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.sidebar-expand-pill:hover {
+    background: #f8fafc;
+    border-color: #8d98a5;
+}
+
+.app-shell.sidebar-collapsed .sidebar-expand-pill {
+    display: inline-flex;
+}
+
 .folder-status,
 .current-file-info {
     color: #707780;
