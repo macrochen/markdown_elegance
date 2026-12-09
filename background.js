@@ -38,7 +38,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             const success = results[0].result;
             chrome.notifications.create({
               type: 'basic',
-              iconUrl: 'image.png',
+              iconUrl: 'icons/icon128.png',
               title: 'Markdown 转换工具',
               message: success ? '文本已复制到剪贴板' : '复制失败'
             });
