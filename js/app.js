@@ -3,6 +3,7 @@
 // 加载并执行脚本
 // 声明全局变量
 let editor, preview;
+let pendingPreviewRender = false; // 依赖库未就绪时收到过渲染请求
 let currentDirectoryHandle = null;
 let activeFilePath = '';
 let activeFileHandle = null;
@@ -277,8 +278,21 @@ async function saveActiveMarkdownFile() {
     }
 }
 
+// 预览渲染的合并调度：一次粘贴 / 连续输入只解析一次，避免大文档反复重排
+let previewRenderTimer = null;
+
+function schedulePreviewRender(delay = 30) {
+    if (previewRenderTimer !== null) return;
+    previewRenderTimer = window.setTimeout(() => {
+        previewRenderTimer = null;
+        updatePreview();
+    }, delay);
+}
+
 function handleEditorInput() {
-    updatePreview();
+    // 先排队渲染：此时要读的是“渲染那一刻”的输入框内容，
+    // 所以粘贴后即使内容还没落进 textarea，也不会渲染出旧内容。
+    schedulePreviewRender();
     if (activeFileHandle) {
         updateLocalFileState({ dirty: editor.value !== savedFileContent });
     }
@@ -332,7 +346,7 @@ function loadScript(url) {
 
         script.onload = () => {
             console.log('脚本加载成功:', script.src);
-            setTimeout(resolve, 200);
+            resolve();
         };
         script.onerror = (e) => {
             console.error('加载脚本失败:', script.src, e);
@@ -381,6 +395,20 @@ async function initApp() {
         editor = document.getElementById('editor');
         preview = document.getElementById('preview');
 
+        // 关键修复：编辑器监听必须在加载第三方库之前挂上。
+        // 原来的监听是在所有库按顺序加载完（约 3~5 秒）之后才注册，
+        // 这段空窗期里粘贴的内容不会触发渲染，预览就一直空白。
+        editor.removeEventListener('input', handleEditorInput);
+        editor.addEventListener('input', handleEditorInput);
+        editor.addEventListener('change', handleEditorInput);
+        editor.addEventListener('compositionend', handleEditorInput);
+        editor.addEventListener('paste', () => schedulePreviewRender(0));
+
+        // 加载期间给个占位提示，避免用户以为预览坏了
+        if (!editor.value && preview && !preview.innerHTML.trim()) {
+            preview.innerHTML = '<p style="color:#9aa0a6;text-align:center;padding:40px 0;">预览引擎加载中，可以直接粘贴内容…</p>';
+        }
+
         // 左侧文件夹面板的收起/展开
         initSidebarToggle();
 
@@ -415,23 +443,25 @@ async function initApp() {
         }
 
         console.log('开始加载依赖库...');
-        await loadScript('lib/marked.min.js');
-        await loadScript('lib/html2canvas.min.js');
-        await loadScript('lib/jspdf.umd.min.js');
-        await loadScript('lib/highlight/highlight.min.js');
-        // 加载语言包
-        await loadScript('lib/highlight/languages/go.min.js');
-        await loadScript('lib/highlight/languages/python.min.js');
-        await loadScript('lib/highlight/languages/javascript.min.js');
-        await loadScript('lib/highlight/languages/typescript.min.js');
-        await loadScript('lib/highlight/languages/bash.min.js');
-        await loadScript('lib/highlight/languages/shell.min.js');
-        await loadScript('lib/highlight/languages/xml.min.js');
-        await loadScript('lib/highlight/languages/css.min.js');
-        await loadScript('lib/highlight/languages/json.min.js');
-        await loadScript('lib/highlight/languages/yaml.min.js');
-        // 加载 KaTeX
-        await loadScript('lib/katex/katex.min.js');
+        // 并行加载：原来是一个个串行 await（每个还额外等 200ms），启动要 4 秒多
+        const libraryUrls = [
+            'lib/marked.min.js',
+            'lib/html2canvas.min.js',
+            'lib/jspdf.umd.min.js',
+            'lib/highlight/highlight.min.js',
+            'lib/highlight/languages/go.min.js',
+            'lib/highlight/languages/python.min.js',
+            'lib/highlight/languages/javascript.min.js',
+            'lib/highlight/languages/typescript.min.js',
+            'lib/highlight/languages/bash.min.js',
+            'lib/highlight/languages/shell.min.js',
+            'lib/highlight/languages/xml.min.js',
+            'lib/highlight/languages/css.min.js',
+            'lib/highlight/languages/json.min.js',
+            'lib/highlight/languages/yaml.min.js',
+            'lib/katex/katex.min.js'
+        ];
+        await Promise.all(libraryUrls.map(loadScript));
         console.log('依赖库加载完成');
         
         // 验证库是否加载成功
@@ -532,6 +562,14 @@ async function initApp() {
                 return code;
             }
         });
+
+        // 库就绪后补一次渲染：把加载期间粘贴进来、当时没能渲染的内容补上
+        if (pendingPreviewRender || editor.value) {
+            updatePreview();
+        } else {
+            // 没有内容时清掉占位提示
+            preview.innerHTML = '';
+        }
 
         // return code; // 使用默认转义
 
@@ -640,8 +678,7 @@ async function initApp() {
             }
         }
 
-        editor.removeEventListener('input', handleEditorInput);
-        editor.addEventListener('input', handleEditorInput);
+        // 编辑器监听已在初始化最前面注册，这里不再重复绑定
         document.removeEventListener('keydown', handleSaveShortcut);
         document.addEventListener('keydown', handleSaveShortcut);
         window.removeEventListener('beforeunload', handleBeforeUnload);
@@ -655,22 +692,22 @@ async function initApp() {
         updateTheme();
 
         // 尝试自动读取剪贴板内容
-        try {
-            // 给一点延迟确保页面完全聚焦
-            setTimeout(async () => {
-                const text = await navigator.clipboard.readText();
+        setTimeout(() => {
+            if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+                return;
+            }
+            navigator.clipboard.readText().then((text) => {
                 if (text && !editor.value) {
                     clearActiveLocalFile();
                     editor.value = text;
-                    // 自动修复格式（可选，但既然为了方便，可以顺便修复一下）
-                    // editor.value = formatMarkdown(text); 
                     updatePreview();
                     console.log('已自动从剪贴板加载内容');
                 }
-            }, 300);
-        } catch (err) {
-            console.log('自动读取剪贴板失败(可能需要用户交互):', err);
-        }
+            }).catch((err) => {
+                // 未获得剪贴板授权是正常情况，用户手动粘贴即可
+                console.log('自动读取剪贴板失败(需要用户交互或授权):', err && err.name);
+            });
+        }, 300);
 
         // 添加标签页切换功能
         const tabButtons = document.querySelectorAll('.tab-button');
@@ -689,6 +726,10 @@ async function initApp() {
 
     } catch (error) {
         console.error('初始化失败:', error);
+        const previewEl = preview || document.getElementById('preview');
+        if (previewEl && (!previewEl.textContent.trim() || previewEl.innerHTML.includes('预览引擎加载中'))) {
+            previewEl.innerHTML = '<p style="color:#d93025;text-align:center;padding:40px 0;">预览引擎加载失败，请刷新页面重试。</p>';
+        }
     }
 }
 
@@ -782,8 +823,16 @@ function formatMarkdown(text) {
 
 // 更新预览函数
 function updatePreview() {
-    if (!marked || !editor || !preview) return;
-    
+    if (!editor || !preview) return;
+
+    // 解析库还没加载完：先记一笔，等库就绪后统一补渲染。
+    // 这是“粘一次不显示、再粘一次才正常”的根因。
+    if (typeof window.marked === 'undefined' || typeof marked.parse !== 'function') {
+        pendingPreviewRender = true;
+        return;
+    }
+    pendingPreviewRender = false;
+
     // 1. 获取原始内容
     let content = editor.value;
 
@@ -797,34 +846,46 @@ function updatePreview() {
         /<think>([\s\S]*?)<\/think>/g, 
         (match, p1) => `<div class="thinking-section">${p1}</div>`
     );
-    
-    preview.innerHTML = marked.parse(content);
-    
-    // 应用代码高亮
-    document.querySelectorAll('pre code').forEach((block) => {
-        hljs.highlightElement(block);
-    });
+
+    try {
+        preview.innerHTML = marked.parse(content);
+
+        // 应用代码高亮
+        preview.querySelectorAll('pre code').forEach((block) => {
+            hljs.highlightElement(block);
+        });
+    } catch (err) {
+        // 单次解析失败不再让预览整片空白，原文仍保留在输入框里
+        console.error('Markdown 渲染失败:', err);
+        preview.innerHTML = '<p style="color:#d93025;">这段内容渲染失败，原始文本仍保留在输入框中。</p>';
+    }
 
     // 处理纯文本预览
-    const previewText = document.getElementById('previewText');
-    const plainText = editor.value
-        .replace(/<think>([\s\S]*?)<\/think>/g, (match, p1) => {
-            return `<div class="thinking-text">${p1}</div>`;
-        })
-        .replace(/#{1,6}\s/g, '')
-        .replace(/\*\*/g, '')
-        .replace(/\*/g, '')
-        .replace(/`{1,3}/g, '')
-        .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1')
-        .replace(/!\[([^\]]*)\]\([^\)]+\)/g, '$1')
-        .replace(/^>\s/gm, '')
-        .replace(/^[-+*]\s/gm, '')
-        .replace(/^(\d+)\.\s/gm, '$1. ')
-        .replace(/~~([^~]+)~~/g, '$1')
-        .replace(/\|/g, ' ')
-        .replace(/^\s*[-=]{3,}\s*$/gm, '')
-        .split('\n').join('<br>'); // 保留换行
-    previewText.innerHTML = plainText;
+    try {
+        const previewText = document.getElementById('previewText');
+        if (!previewText) return;
+
+        const plainText = editor.value
+            .replace(/<think>([\s\S]*?)<\/think>/g, (match, p1) => {
+                return `<div class="thinking-text">${p1}</div>`;
+            })
+            .replace(/#{1,6}\s/g, '')
+            .replace(/\*\*/g, '')
+            .replace(/\*/g, '')
+            .replace(/`{1,3}/g, '')
+            .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1')
+            .replace(/!\[([^\]]*)\]\([^\)]+\)/g, '$1')
+            .replace(/^>\s/gm, '')
+            .replace(/^[-+*]\s/gm, '')
+            .replace(/^(\d+)\.\s/gm, '$1. ')
+            .replace(/~~([^~]+)~~/g, '$1')
+            .replace(/\|/g, ' ')
+            .replace(/^\s*[-=]{3,}\s*$/gm, '')
+            .split('\n').join('<br>'); // 保留换行
+        previewText.innerHTML = plainText;
+    } catch (err) {
+        console.error('纯文本预览渲染失败:', err);
+    }
 }
 
 // 将按钮事件处理函数定义为全局函数
