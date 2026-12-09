@@ -389,6 +389,7 @@
             <div class="copy-options">
                 <label><input type="checkbox" id="includeThinking" checked> 包含推理过程</label>
                 <label><input type="checkbox" id="onlyThinking"> 仅复制推理过程</label>
+                <label title="粘贴 Markdown 时自动检查并修复格式"><input type="checkbox" id="autoFixPaste" checked> 粘贴自动修复</label>
             </div>
             <button id="copyTextBtn">复制为纯文本</button>
             <button id="copyImageBtn">复制为图片</button>
@@ -401,6 +402,8 @@
                 </div>
             </div>
             <button id="removeEmptyLinesBtn">删减空行</button>
+            <button id="checkFormatBtn" type="button" title="只检查不修改（Ctrl/⌘ + Shift + L）">格式检查</button>
+            <button id="undoRepairBtn" type="button" disabled title="撤销自动修复，可连续点击依次撤销全部">撤销修复</button>
             <button id="fixFormatBtn">修复格式并复制</button>
             <button id="saveFileBtn" type="button" disabled>保存原文件</button>
             <button id="saveDraftBtn">保存草稿</button>
@@ -473,6 +476,17 @@
             </div>
         </div>
     </div>
+    <!-- Markdown 语法检查报告 -->
+    <div id="lintPanel" class="lint-panel" role="status" aria-live="polite" hidden>
+        <div class="lint-panel-head">
+            <span id="lintPanelTitle" class="lint-panel-title">格式检查</span>
+            <button id="lintPanelUndo" class="lint-panel-action" type="button" hidden>撤销</button>
+            <button id="lintPanelClose" class="lint-panel-close" type="button" aria-label="关闭检查报告">×</button>
+        </div>
+        <ul id="lintPanelList" class="lint-panel-list"></ul>
+    </div>
+
+    <script src="js/markdown-lint.js"></script>
     <script src="js/app.js"></script>
 </body>
 </html>

@@ -1,8 +1,8 @@
 {
     "manifest_version": 3,
     "name": "吉光片语",
-    "version": "1.0",
-    "description": "将剪贴板中的 Markdown 内容转换为纯文本或图片",
+    "version": "1.1",
+    "description": "将剪贴板中的 Markdown 内容转换为纯文本或图片，并在粘贴时自动检查、修复格式",
     "permissions": [
       "clipboardRead",
       "clipboardWrite",
@@ -35,6 +35,7 @@
         "lib/jspdf.umd.min.js",
         "index.html",
         "js/app.js",
+        "js/markdown-lint.js",
         "css/style.css"
       ],
       "matches": ["<all_urls>"]

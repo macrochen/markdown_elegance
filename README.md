@@ -15,6 +15,8 @@
 *Markdown 内容转换界面*
 
 ### 主要功能
+- 粘贴 Markdown 时自动检查语法并修复格式（可开关，静默处理，不弹提示；随时可点「撤销修复」回退）
+- 手动「格式检查」：只出报告、不改内容（Ctrl/⌘ + Shift + L）
 - 一键将 Markdown 格式转换为干净的纯文本
 - 将 Markdown 内容转换为精美的图片
 - 导出渲染后的排版文档为 PDF（可下载文件，或复制为富文本粘贴到其他文档）
@@ -32,8 +34,9 @@
 
 ### 使用方法
 1. 点击浏览器工具栏中的插件图标
-2. 粘贴你的 Markdown 内容
-3. 选择转换方式：
+2. 粘贴你的 Markdown 内容（默认会自动修复格式，不弹提示；想回退就点「撤销修复」，可连续点击依次撤销多次，也可按 Ctrl/⌘ + Z 撤回最近一步）
+3. 需要只看问题时，点「格式检查」或按 Ctrl/⌘ + Shift + L
+4. 选择转换方式：
    - 点击"复制为纯文本"将移除所有 Markdown 标记
    - 点击"复制为图片"将内容转换为精美图片
    - 点击"保存为图片"将图片保存到本地
@@ -52,6 +55,8 @@
 Markdown Converter is a simple yet powerful tool that helps you convert Markdown content into plain text or beautiful images with ease.
 
 ### Features
+- Auto syntax check and format repair when pasting Markdown (toggleable, silent, no popup; undo anytime with "Undo Repair")
+- Manual "Check Format": report only, no changes (Ctrl/⌘ + Shift + L)
 - Convert Markdown to clean plain text with one click
 - Transform Markdown content into beautiful images
 - Export the rendered document as PDF (download a file, or copy rich text into other apps)
@@ -69,8 +74,9 @@ Markdown Converter is a simple yet powerful tool that helps you convert Markdown
 
 ### How to Use
 1. Click the extension icon in the browser toolbar
-2. Paste your Markdown content
-3. Choose conversion method:
+2. Paste your Markdown content (the format is repaired silently; click "Undo Repair" to roll back, repeat to undo earlier repairs, or press Ctrl/⌘ + Z for the last step)
+3. To only inspect problems, click "Check Format" or press Ctrl/⌘ + Shift + L
+4. Choose conversion method:
    - Click "Copy as Text" to remove all Markdown formatting
    - Click "Copy as Image" to convert content to a beautiful image
    - Click "Save as Image" to save the image locally

@@ -12,6 +12,13 @@ let hasUnsavedChanges = false;
 
 const SKIPPED_DIRECTORY_NAMES = new Set(['.git', 'node_modules']);
 const SIDEBAR_STORAGE_KEY = 'markdownElegance.sidebarCollapsed';
+const AUTO_FIX_STORAGE_KEY = 'markdownElegance.autoFixOnPaste';
+const LINT_PANEL_HIDE_DELAY = 15000;
+
+// 自动修复历史：每条记录修复前后的完整文本与选区，用于「撤销修复」
+const REPAIR_HISTORY_LIMIT = 30;
+let repairHistory = [];
+let lintPanelTimer = null;
 
 function setSidebarCollapsed(collapsed, { persist = true } = {}) {
     const shell = document.querySelector('.app-shell');
@@ -211,6 +218,7 @@ async function loadMarkdownFile(fileHandle, path) {
         const file = await fileHandle.getFile();
         const text = await file.text();
         editor.value = text;
+        resetRepairHistory();
         activeFilePath = path;
         activeFileHandle = fileHandle;
         savedFileContent = text;
@@ -297,6 +305,281 @@ function handleEditorInput() {
         updateLocalFileState({ dirty: editor.value !== savedFileContent });
     }
 }
+
+/* ===================== Markdown 语法检查与自动修复 ===================== */
+
+function isAutoFixEnabled() {
+    try {
+        return localStorage.getItem(AUTO_FIX_STORAGE_KEY) !== '0';
+    } catch (error) {
+        return true;
+    }
+}
+
+function setAutoFixEnabled(enabled) {
+    try {
+        localStorage.setItem(AUTO_FIX_STORAGE_KEY, enabled ? '1' : '0');
+    } catch (error) {
+        console.warn('保存自动修复开关失败:', error);
+    }
+}
+
+function repairMarkdownText(text) {
+    if (!window.MarkdownLint || typeof window.MarkdownLint.repair !== 'function') {
+        return { text: text, issues: [], fixedCount: 0, warnCount: 0, changed: false };
+    }
+    // 结构类问题交给 MarkdownLint，加粗边界复用原有 formatMarkdown 规则
+    return window.MarkdownLint.repair(text, { boldFixer: formatMarkdown });
+}
+
+function looksLikeMarkdown(text) {
+    return !!(window.MarkdownLint && typeof window.MarkdownLint.looksLikeMarkdown === 'function'
+        && window.MarkdownLint.looksLikeMarkdown(text));
+}
+
+function updateUndoRepairButton() {
+    const btn = document.getElementById('undoRepairBtn');
+    if (!btn) return;
+    btn.disabled = repairHistory.length === 0;
+}
+
+// 记录一次自动修复，供「撤销修复」回退
+function recordRepair(before, after, start, end) {
+    if (before === after) return;
+    repairHistory.push({
+        before: before,
+        after: after,
+        start: typeof start === 'number' ? start : 0,
+        end: typeof end === 'number' ? end : 0
+    });
+    if (repairHistory.length > REPAIR_HISTORY_LIMIT) repairHistory.shift();
+    updateUndoRepairButton();
+}
+
+function resetRepairHistory() {
+    repairHistory = [];
+    updateUndoRepairButton();
+}
+
+// 撤销最近一次自动修复；连续点击可依次撤销本次会话里的所有修复
+function undoLastRepair() {
+    if (!editor || !repairHistory.length) return false;
+    const entry = repairHistory[repairHistory.length - 1];
+    const current = editor.value;
+    let nextText = null;
+    let selStart = entry.start;
+    let selEnd = entry.end;
+
+    if (current === entry.after) {
+        // 修复后没再改动过，整段精确还原
+        nextText = entry.before;
+    } else {
+        // 修复后用户又编辑过：只在能唯一定位到那段修复结果时做局部还原
+        const index = current.indexOf(entry.after);
+        if (index !== -1 && current.indexOf(entry.after, index + 1) === -1) {
+            nextText = current.slice(0, index) + entry.before + current.slice(index + entry.after.length);
+            selStart = index;
+            selEnd = index + entry.before.length;
+        }
+    }
+
+    repairHistory.pop();
+    updateUndoRepairButton();
+
+    if (nextText === null) {
+        showLintReport({ issues: [], fixedCount: 0, warnCount: 0 }, 'notice', '内容已经改过，这段修复无法自动撤销');
+        return false;
+    }
+
+    editor.value = nextText;
+    editor.selectionStart = Math.min(selStart, nextText.length);
+    editor.selectionEnd = Math.min(selEnd, nextText.length);
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    if (activeFileHandle) {
+        updateLocalFileState({ dirty: editor.value !== savedFileContent });
+    }
+    updatePreview();
+    return true;
+}
+
+// 用 execCommand 写入，尽量保留输入框原生的撤销栈；失败则退回 setRangeText
+function insertTextAtCursor(text) {
+    if (!editor) return;
+    const before = editor.value;
+    editor.focus();
+    try {
+        document.execCommand('insertText', false, text);
+    } catch (error) {
+        // 继续走兜底方案
+    }
+    // 只要内容确实变了就说明插入成功，避免重复写入
+    if (editor.value !== before) return;
+    const start = editor.selectionStart;
+    const end = editor.selectionEnd;
+    editor.setRangeText(text, start, end, 'end');
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function handleEditorPaste(event) {
+    const clipboard = event.clipboardData;
+    // 粘贴文件（图片等）时保持浏览器默认行为
+    if (!clipboard || (clipboard.files && clipboard.files.length)) {
+        schedulePreviewRender(0);
+        return;
+    }
+    const raw = clipboard.getData('text/plain');
+    if (!raw || !isAutoFixEnabled() || !looksLikeMarkdown(raw)) {
+        schedulePreviewRender(0);
+        return;
+    }
+
+    const result = repairMarkdownText(raw);
+    if (!result.changed && !result.warnCount) {
+        schedulePreviewRender(0);
+        return;
+    }
+
+    if (result.changed) {
+        event.preventDefault();
+        const before = editor.value;
+        const insertStart = editor.selectionStart;
+        insertTextAtCursor(result.text);
+        recordRepair(before, editor.value, insertStart, insertStart);
+    }
+    // 粘贴修复保持静默，不弹任何提示；也可以用工具栏的「撤销修复」回退
+    schedulePreviewRender(0);
+}
+
+function hideLintPanel() {
+    const panel = document.getElementById('lintPanel');
+    if (panel) panel.hidden = true;
+    if (lintPanelTimer) {
+        clearTimeout(lintPanelTimer);
+        lintPanelTimer = null;
+    }
+}
+
+function showLintReport(result, mode, explicitTitle) {
+    const panel = document.getElementById('lintPanel');
+    const list = document.getElementById('lintPanelList');
+    const titleEl = document.getElementById('lintPanelTitle');
+    const undoBtn = document.getElementById('lintPanelUndo');
+    if (!panel || !list || !titleEl) return;
+
+    const fixedCount = result.fixedCount || 0;
+    const warnCount = result.warnCount || 0;
+    const issues = result.issues || [];
+
+    const isCopy = mode === 'copy';
+    const compact = isCopy || mode === 'notice';
+    let title;
+    if (explicitTitle) {
+        title = explicitTitle;
+    } else if (isCopy) {
+        title = '已复制到剪贴板';
+    } else if (!fixedCount && !warnCount) {
+        title = '没有发现格式问题';
+    } else {
+        title = `发现 ${fixedCount + warnCount} 处可优化格式`;
+    }
+    titleEl.textContent = title;
+
+    list.innerHTML = '';
+    list.hidden = compact;
+    if (compact) {
+        // 复制 / 提示场景只给结果反馈，不罗列修复清单
+    } else if (!issues.length) {
+        const okItem = document.createElement('li');
+        okItem.className = 'lint-issue is-ok';
+        okItem.textContent = '语法与排版都正常，可以直接使用。';
+        list.appendChild(okItem);
+    } else {
+        issues.slice(0, 8).forEach((issue) => {
+            const item = document.createElement('li');
+            item.className = 'lint-issue ' + (issue.status === 'warn' ? 'is-warn' : 'is-fixed');
+            const lineEl = document.createElement('span');
+            lineEl.className = 'lint-issue-line';
+            lineEl.textContent = '第 ' + issue.line + ' 行';
+            const msgEl = document.createElement('span');
+            msgEl.className = 'lint-issue-msg';
+            msgEl.textContent = issue.message;
+            item.appendChild(lineEl);
+            item.appendChild(msgEl);
+            list.appendChild(item);
+        });
+        if (issues.length > 8) {
+            const more = document.createElement('li');
+            more.className = 'lint-issue is-more';
+            more.textContent = `还有 ${issues.length - 8} 处未列出…`;
+            list.appendChild(more);
+        }
+    }
+
+    if (undoBtn) {
+        undoBtn.hidden = !isCopy || !repairHistory.length;
+    }
+    panel.hidden = false;
+    if (lintPanelTimer) clearTimeout(lintPanelTimer);
+    lintPanelTimer = setTimeout(hideLintPanel, LINT_PANEL_HIDE_DELAY);
+}
+
+function undoLintRepair() {
+    undoLastRepair();
+    hideLintPanel();
+}
+
+function handleAutoFixToggle(event) {
+    setAutoFixEnabled(!!event.target.checked);
+}
+
+function handleLintShortcut(event) {
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        window.checkMarkdownFormat();
+    }
+}
+
+function initLintControls() {
+    const autoToggle = document.getElementById('autoFixPaste');
+    if (autoToggle) {
+        autoToggle.checked = isAutoFixEnabled();
+        autoToggle.removeEventListener('change', handleAutoFixToggle);
+        autoToggle.addEventListener('change', handleAutoFixToggle);
+    }
+    const checkBtn = document.getElementById('checkFormatBtn');
+    if (checkBtn) {
+        checkBtn.removeEventListener('click', window.checkMarkdownFormat);
+        checkBtn.addEventListener('click', window.checkMarkdownFormat);
+    }
+    const closeBtn = document.getElementById('lintPanelClose');
+    if (closeBtn) {
+        closeBtn.removeEventListener('click', hideLintPanel);
+        closeBtn.addEventListener('click', hideLintPanel);
+    }
+    const undoBtn = document.getElementById('lintPanelUndo');
+    if (undoBtn) {
+        undoBtn.removeEventListener('click', undoLintRepair);
+        undoBtn.addEventListener('click', undoLintRepair);
+    }
+    const undoRepairBtn = document.getElementById('undoRepairBtn');
+    if (undoRepairBtn) {
+        undoRepairBtn.removeEventListener('click', undoLastRepair);
+        undoRepairBtn.addEventListener('click', undoLastRepair);
+    }
+    updateUndoRepairButton();
+    document.removeEventListener('keydown', handleLintShortcut);
+    document.addEventListener('keydown', handleLintShortcut);
+}
+
+// 手动检查：只出报告，不改内容
+window.checkMarkdownFormat = function () {
+    if (!editor) return;
+    if (!editor.value.trim()) {
+        showLintReport({ issues: [], fixedCount: 0, warnCount: 0 }, 'check');
+        return;
+    }
+    showLintReport(repairMarkdownText(editor.value), 'check');
+};
 
 function handleSaveShortcut(event) {
     if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') {
@@ -402,7 +685,8 @@ async function initApp() {
         editor.addEventListener('input', handleEditorInput);
         editor.addEventListener('change', handleEditorInput);
         editor.addEventListener('compositionend', handleEditorInput);
-        editor.addEventListener('paste', () => schedulePreviewRender(0));
+        editor.removeEventListener('paste', handleEditorPaste);
+        editor.addEventListener('paste', handleEditorPaste);
 
         // 加载期间给个占位提示，避免用户以为预览坏了
         if (!editor.value && preview && !preview.innerHTML.trim()) {
@@ -411,6 +695,9 @@ async function initApp() {
 
         // 左侧文件夹面板的收起/展开
         initSidebarToggle();
+
+        // Markdown 语法检查与自动修复
+        initLintControls();
 
         // 添加选中即复制功能
         if (preview) {
@@ -437,6 +724,7 @@ async function initApp() {
                     if (!confirmDiscardUnsavedChanges()) return;
                     clearActiveLocalFile();
                     editor.value = request.markdown;
+                    resetRepairHistory();
                     updatePreview();
                 }
             });
@@ -699,8 +987,14 @@ async function initApp() {
             navigator.clipboard.readText().then((text) => {
                 if (text && !editor.value) {
                     clearActiveLocalFile();
-                    editor.value = text;
+                    resetRepairHistory();
+                    let loadedText = text;
+                    if (isAutoFixEnabled() && looksLikeMarkdown(text)) {
+                        loadedText = repairMarkdownText(text).text;
+                    }
+                    editor.value = loadedText;
                     updatePreview();
+                    if (loadedText !== text) recordRepair(text, loadedText, 0, 0);
                     console.log('已自动从剪贴板加载内容');
                 }
             }).catch((err) => {
@@ -1444,9 +1738,10 @@ async function saveAsImage() {
 window.fixAndCopyMarkdown = async function() {
     if (!editor) return;
     try {
-        const text = editor.value;
-        const newText = formatMarkdown(text);
-        
+        const before = editor.value;
+        const result = repairMarkdownText(before);
+        const newText = result.text;
+
         // 更新编辑器内容
         editor.value = newText;
         if (activeFileHandle) {
@@ -1454,11 +1749,12 @@ window.fixAndCopyMarkdown = async function() {
         }
         // 触发预览更新
         updatePreview();
-        
+
         // 复制到剪贴板
         await navigator.clipboard.writeText(newText);
-        alert('格式已修复并复制到剪贴板！');
-        
+        recordRepair(before, newText, 0, before.length);
+        showLintReport(result, 'copy');
+
     } catch (err) {
         console.error('修复格式失败:', err);
         alert('修复格式失败');
@@ -1604,6 +1900,7 @@ window.loadDraft = function(id) {
         if (confirm('加载草稿将覆盖当前编辑器内容，确定要继续吗？')) {
             clearActiveLocalFile();
             editor.value = data.content;
+            resetRepairHistory();
             updatePreview();
             window.closeDraftsModal();
         }
