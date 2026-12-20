@@ -1,43 +1,51 @@
 {
     "manifest_version": 3,
     "name": "吉光片语",
-    "version": "1.1",
+    "version": "1.4",
     "description": "将剪贴板中的 Markdown 内容转换为纯文本或图片，并在粘贴时自动检查、修复格式",
     "permissions": [
-      "clipboardRead",
-      "clipboardWrite",
-      "downloads",
-      "scripting",
-      "activeTab",
-      "notifications"
+        "clipboardRead",
+        "clipboardWrite",
+        "downloads",
+        "scripting",
+        "activeTab",
+        "notifications",
+        "storage"
+    ],
+    "host_permissions": [
+        "https://defuddle.md/*"
     ],
     "action": {
-      "default_icon": {
+        "default_icon": {
+            "16": "icons/icon16.png",
+            "32": "icons/icon32.png",
+            "48": "icons/icon48.png",
+            "128": "icons/icon128.png"
+        }
+    },
+    "icons": {
         "16": "icons/icon16.png",
         "32": "icons/icon32.png",
         "48": "icons/icon48.png",
         "128": "icons/icon128.png"
-      }
-    },
-    "icons": {
-      "16": "icons/icon16.png",
-      "32": "icons/icon32.png",
-      "48": "icons/icon48.png",
-      "128": "icons/icon128.png"
     },
     "background": {
-      "service_worker": "background.js"
+        "service_worker": "background.js"
     },
-    "web_accessible_resources": [{
-      "resources": [
-        "lib/marked.min.js",
-        "lib/html2canvas.min.js",
-        "lib/jspdf.umd.min.js",
-        "index.html",
-        "js/app.js",
-        "js/markdown-lint.js",
-        "css/style.css"
-      ],
-      "matches": ["<all_urls>"]
-    }]
+    "web_accessible_resources": [
+        {
+            "resources": [
+                "lib/marked.min.js",
+                "lib/html2canvas.min.js",
+                "lib/jspdf.umd.min.js",
+                "index.html",
+                "js/app.js",
+                "js/markdown-lint.js",
+                "css/style.css"
+            ],
+            "matches": [
+                "<all_urls>"
+            ]
+        }
+    ]
 }

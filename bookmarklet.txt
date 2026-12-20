@@ -1,0 +1,1 @@
+javascript:(()%3D%3E%7Bconst%20t%3D%22chrome-extension%3A%2F%2Fnagponbaheikhhlkckiendmejpipemgm%2Findex.html%3Ffetch%3D%22%2BencodeURIComponent(location.href)%3Bconst%20w%3Dwindow.open(t)%3Bif(!w)location.href%3Dt%7D)()

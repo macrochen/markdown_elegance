@@ -17,6 +17,7 @@
 ### 主要功能
 - 粘贴 Markdown 时自动检查语法并修复格式（可开关，静默处理，不弹提示；随时可点「撤销修复」回退）
 - 手动「格式检查」：只出报告、不改内容（Ctrl/⌘ + Shift + L）
+- 配合书签脚本，一键把当前网页转成 Markdown 并直接填入输入框（基于 defuddle.md）
 - 一键将 Markdown 格式转换为干净的纯文本
 - 将 Markdown 内容转换为精美的图片
 - 导出渲染后的排版文档为 PDF（可下载文件，或复制为富文本粘贴到其他文档）
@@ -42,6 +43,39 @@
    - 点击"保存为图片"将图片保存到本地
    - 点击"导出 PDF"，选择"下载 PDF 文件"（A4 自动分页）或"复制到剪贴板"（粘贴到 Word / 飞书文档 / 邮件时保留排版）
 
+### 配合书签脚本：抓取网页 Markdown 直接填入
+
+在任意文章页点击书签，即可通过 [defuddle.md](https://defuddle.md/) 把当前网页转成 Markdown，并自动打开吉光片语的标签页、直接填进输入框（不再需要先复制再粘贴）。
+
+**准备**
+1. 打开 `chrome://extensions/`，重新加载本扩展（版本 1.4 起支持，仅申请 `https://defuddle.md/*` 站点权限）
+
+**安装书签脚本**
+新建一个书签，名称随意，把下面的内容整体粘贴到「网址」里（替换掉旧书签脚本）：
+
+```javascript
+javascript:(()%3D%3E%7Bconst%20t%3D%22chrome-extension%3A%2F%2Fnagponbaheikhhlkckiendmejpipemgm%2Findex.html%3Ffetch%3D%22%2BencodeURIComponent(location.href)%3Bconst%20w%3Dwindow.open(t)%3Bif(!w)location.href%3Dt%7D)()
+```
+
+可读源码（便于以后修改）：
+
+```javascript
+javascript:(() => {
+  // 当前解压目录对应的扩展 ID；如果移动了文件夹导致 ID 变化，请到 chrome://extensions/ 查看并替换
+  const id = "nagponbaheikhhlkckiendmejpipemgm";
+  const target = "chrome-extension://" + id + "/index.html?fetch=" + encodeURIComponent(location.href);
+  const w = window.open(target);
+  if (!w) location.href = target;
+})()
+```
+
+**说明**
+- 点击书签后直接打开吉光片语的扩展页面（`index.html?fetch=当前网址`），由扩展页面自己去请求 `defuddle.md` 并填入输入框；扩展开启了 `https://defuddle.md/*` 站点权限，因此不受 X 等网站 CSP `connect-src` 对页面内 fetch 的拦截
+- 不使用剪贴板中间步骤；抓取期间插件页面会显示“正在抓取网页 Markdown…”
+- 填入内容沿用“粘贴自动修复”开关的既有行为，可用「撤销修复」还原
+- 抓取失败时插件页面保持打开并显示失败原因，同时提供打开 `defuddle.md/当前网址` 的链接
+- 不需要向所有网页注入脚本，也不用刷新旧页面；书签里的扩展 ID 由解压目录路径生成，移动文件夹后需更新
+
 ### 注意事项
 - 使用"复制为图片"功能时会打开新标签页
 - 图片保存格式为 PNG
@@ -57,6 +91,7 @@ Markdown Converter is a simple yet powerful tool that helps you convert Markdown
 ### Features
 - Auto syntax check and format repair when pasting Markdown (toggleable, silent, no popup; undo anytime with "Undo Repair")
 - Manual "Check Format": report only, no changes (Ctrl/⌘ + Shift + L)
+- Bookmarklet integration: turn the current page into Markdown via defuddle.md and fill it straight into the editor
 - Convert Markdown to clean plain text with one click
 - Transform Markdown content into beautiful images
 - Export the rendered document as PDF (download a file, or copy rich text into other apps)
@@ -84,5 +119,6 @@ Markdown Converter is a simple yet powerful tool that helps you convert Markdown
 ### Notes
 - "Copy as Image" function will open a new tab
 - Images are saved in PNG format
+- Bookmarklet integration (Chinese section above): after reloading the extension, clicking the bookmarklet opens the extension page directly, fetches the page Markdown from defuddle.md, and fills it into the editor; no content-script injection or page refresh is required
 - PDF export renders the styled preview (not the raw Markdown); a real .pdf file cannot be written to the clipboard by the browser, so the clipboard option gives formatted rich text instead
 - Customizable theme styles available

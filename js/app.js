@@ -14,6 +14,9 @@ const SKIPPED_DIRECTORY_NAMES = new Set(['.git', 'node_modules']);
 const SIDEBAR_STORAGE_KEY = 'markdownElegance.sidebarCollapsed';
 const AUTO_FIX_STORAGE_KEY = 'markdownElegance.autoFixOnPaste';
 const LINT_PANEL_HIDE_DELAY = 15000;
+const PENDING_MARKDOWN_KEY = 'markdownElegance.pendingIncoming';
+const PENDING_MARKDOWN_MAX_AGE = 10 * 60 * 1000;
+let remoteFetchInProgress = false;
 
 // 自动修复历史：每条记录修复前后的完整文本与选区，用于「撤销修复」
 const REPAIR_HISTORY_LIMIT = 30;
@@ -671,6 +674,130 @@ function showTooltip(x, y, message = 'Copied!') {
     }, 1000);
 }
 
+// 把外部传入的 Markdown（书签脚本抓取 / 其他入口）填入输入框并刷新预览
+function applyIncomingMarkdown(markdown) {
+    if (!editor || typeof markdown !== 'string' || !markdown.trim()) return false;
+
+    clearActiveLocalFile();
+    resetRepairHistory();
+
+    let loadedText = markdown;
+    if (isAutoFixEnabled() && looksLikeMarkdown(markdown)) {
+        loadedText = repairMarkdownText(markdown).text;
+    }
+
+    editor.value = loadedText;
+    updatePreview();
+    if (loadedText !== markdown) recordRepair(markdown, loadedText, 0, 0);
+    return true;
+}
+
+// 读取 background 暂存的 Markdown（地址带 incoming token 时才会消费）
+async function loadPendingMarkdown() {
+    if (typeof chrome === 'undefined' || !chrome.storage) return false;
+    const token = new URLSearchParams(window.location.search).get('incoming');
+    if (!token) return false;
+
+    const store = chrome.storage.session || chrome.storage.local;
+    if (!store) return false;
+
+    try {
+        const stored = await store.get(PENDING_MARKDOWN_KEY);
+        const payload = stored && stored[PENDING_MARKDOWN_KEY];
+        if (!payload || typeof payload.markdown !== 'string') return false;
+        if (payload.token && payload.token !== token) return false;
+        if (payload.createdAt && Date.now() - payload.createdAt > PENDING_MARKDOWN_MAX_AGE) return false;
+
+        await store.remove(PENDING_MARKDOWN_KEY);
+        // 消费后去掉地址栏里的 incoming 参数，刷新页面不会再触发
+        try {
+            window.history.replaceState(null, '', window.location.pathname);
+        } catch (error) {
+            // 忽略地址替换失败
+        }
+
+        return applyIncomingMarkdown(payload.markdown);
+    } catch (error) {
+        console.warn('读取待填入的 Markdown 失败:', error);
+        return false;
+    }
+}
+
+// 书签脚本直接打开 index.html?fetch=当前网址 时，由扩展页面自己抓取 defuddle.md。
+// 扩展页面拥有 https://defuddle.md/* 站点权限，不受原网页 CSP（connect-src）限制。
+async function loadFetchedMarkdown() {
+    if (typeof chrome === 'undefined' || !chrome.runtime) return false;
+    const rawUrl = new URLSearchParams(window.location.search).get('fetch');
+    if (!rawUrl) return false;
+
+    remoteFetchInProgress = true;
+    try {
+        window.history.replaceState(null, '', window.location.pathname);
+    } catch (error) {
+        // 忽略地址替换失败
+    }
+
+    if (preview) {
+        preview.innerHTML = '<p style="color:#9aa0a6;text-align:center;padding:40px 0;">正在抓取网页 Markdown…</p>';
+    }
+
+    try {
+        if (!/^https?:\/\//i.test(rawUrl)) {
+            throw new Error('仅支持 http/https 网页');
+        }
+        const endpoint = 'https://defuddle.md/' + rawUrl.replace(/^https?:\/\//i, '');
+        const fetchOptions = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+            ? { signal: AbortSignal.timeout(30000) }
+            : {};
+        let response;
+        try {
+            response = await fetch(endpoint, fetchOptions);
+        } catch (error) {
+            if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+                throw new Error('抓取超时，请稍后重试');
+            }
+            throw new Error('无法连接 defuddle.md');
+        }
+        if (!response.ok) {
+            throw new Error('defuddle.md 返回 HTTP ' + response.status);
+        }
+        const markdown = await response.text();
+        if (!markdown.trim()) {
+            throw new Error('defuddle.md 返回了空内容');
+        }
+
+        remoteFetchInProgress = false;
+        applyIncomingMarkdown(markdown);
+        return true;
+    } catch (error) {
+        remoteFetchInProgress = false;
+        console.error('抓取网页 Markdown 失败:', error);
+        if (preview) {
+            const message = error && error.message ? error.message : String(error);
+            const fallbackUrl = /^https?:\/\//i.test(rawUrl)
+                ? 'https://defuddle.md/' + rawUrl.replace(/^https?:\/\//i, '')
+                : '';
+            preview.innerHTML = '';
+            const p = document.createElement('p');
+            p.style.cssText = 'color:#d93025;text-align:center;padding:30px 0 10px;';
+            p.textContent = '抓取失败：' + message;
+            preview.appendChild(p);
+            if (fallbackUrl) {
+                const linkP = document.createElement('p');
+                linkP.style.cssText = 'text-align:center;';
+                const a = document.createElement('a');
+                a.href = fallbackUrl;
+                a.target = '_blank';
+                a.rel = 'noopener noreferrer';
+                a.textContent = '打开 defuddle.md 对应页面';
+                linkP.appendChild(a);
+                preview.appendChild(linkP);
+            }
+        }
+        return false;
+    }
+}
+
 // 初始化应用
 async function initApp() {
     try {
@@ -687,6 +814,11 @@ async function initApp() {
         editor.addEventListener('compositionend', handleEditorInput);
         editor.removeEventListener('paste', handleEditorPaste);
         editor.addEventListener('paste', handleEditorPaste);
+
+        // 书签脚本抓取的内容会先暂存在扩展存储里，带 incoming 参数打开时直接填入
+        await loadPendingMarkdown();
+        // 书签脚本直接带 fetch=网址 打开时，由扩展页面自己抓取并填入
+        loadFetchedMarkdown();
 
         // 加载期间给个占位提示，避免用户以为预览坏了
         if (!editor.value && preview && !preview.innerHTML.trim()) {
@@ -722,10 +854,7 @@ async function initApp() {
             chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 if (request.action === 'setMarkdown' && request.markdown) {
                     if (!confirmDiscardUnsavedChanges()) return;
-                    clearActiveLocalFile();
-                    editor.value = request.markdown;
-                    resetRepairHistory();
-                    updatePreview();
+                    applyIncomingMarkdown(request.markdown);
                 }
             });
         }
@@ -854,8 +983,8 @@ async function initApp() {
         // 库就绪后补一次渲染：把加载期间粘贴进来、当时没能渲染的内容补上
         if (pendingPreviewRender || editor.value) {
             updatePreview();
-        } else {
-            // 没有内容时清掉占位提示
+        } else if (!remoteFetchInProgress) {
+            // 没有内容时清掉占位提示（正在远程抓取时保留“正在抓取…”提示）
             preview.innerHTML = '';
         }
 
