@@ -20,7 +20,11 @@
 - 点击扩展图标即可把当前网页转成 Markdown 并直接填入输入框（基于 defuddle.md）；也支持书签脚本作为备用
 - 一键把输入框内容发送到 ZenMark（https://zenmark-bxx.pages.dev），在新标签页沉浸式阅读或自动朗读
 - 一键将 Markdown 格式转换为干净的纯文本
-- 将 Markdown 内容转换为精美的图片
+- 将 Markdown 内容转换为精美的图片，支持三种图片版式（顶部「图片版式」下拉切换，默认「移动端长图」）：
+  - **移动端长图**（默认）：390px 逻辑宽 × 2 输出 780px 宽 PNG，17px 正文、20px 边距，去掉窗口顶栏，手机全屏查看无需放大；超过安全高度时自动按自然切点分页
+  - **移动端分页图**：口径同上，每张最高约 1100px（约 2.5 个手机屏），按段落/代码块/表格等自然边界分页，保存为 `文件名-01.png`、`-02.png`…
+  - **宽屏宽图**：保持原有 1200px 桌面版式（2400px 宽输出）
+  - 移动端版式下代码长行自动折行、表格自动换行、超宽公式自动等比缩小；选择「移动端」时样式预览区同步收窄为 390px，所见即所得
 - 导出渲染后的排版文档为 PDF（可下载文件，或复制为富文本粘贴到其他文档）
 - 支持多种主题样式（晚霞、海洋、森林、薰衣草、蜜桃）
 - 实时预览功能
@@ -42,6 +46,7 @@
    - 点击"复制为纯文本"将移除所有 Markdown 标记
    - 点击"复制为图片"将内容转换为精美图片
    - 点击"保存为图片"将图片保存到本地
+   - 图片版式由顶部「图片版式」下拉决定（移动端长图 / 移动端分页图 / 宽屏宽图）；剪贴板一次只能放一张图，分页模式下「复制为图片」只复制第 1 张，需要整套请用「保存为图片」
    - 点击"导出 PDF"，选择"下载 PDF 文件"（A4 自动分页）或"复制到剪贴板"（粘贴到 Word / 飞书文档 / 邮件时保留排版）
 
 ### 一键抓取网页 Markdown（扩展图标 / 书签备用）
@@ -51,12 +56,12 @@
 **交互方式**
 - **左键点击扩展图标**（当前是 `http/https` 网页）：抓取当前网页并填入输入框
 - **右键点击扩展图标 →「打开空白编辑器」**：不抓取，打开空白编辑器
-- **在新建标签页、`chrome://` 等非网页页面左键点击图标**：打开空白编辑器
-- 每次在新标签页打开结果，不覆盖已有编辑内容
+- **在新建标签页、`chrome://` 等非网页页面左键点击图标**：打开空白编辑器；如果当前已经在本插件编辑页，再次点击不会重复打开
+- 每次在新标签页打开结果，不覆盖已有编辑内容；通过图标或书签抓取时会跳过“自动读取剪贴板”，避免剪贴板内容抢占或混入
 - 抓取失败时插件页面保持打开并显示失败原因，同时提供打开 `defuddle.md/当前网址` 的链接
 
 **准备**
-1. 打开 `chrome://extensions/`，重新加载本扩展（版本 1.6 起支持，仅申请 `https://defuddle.md/*` 站点权限和右键菜单权限）
+1. 打开 `chrome://extensions/`，重新加载本扩展（版本 1.8 起支持，仅申请 `https://defuddle.md/*` 站点权限和右键菜单权限）
 
 **备用书签脚本（可选）**
 
@@ -119,7 +124,11 @@ Markdown Converter is a simple yet powerful tool that helps you convert Markdown
 - One-click page to Markdown: click the toolbar icon on a web page to convert it via defuddle.md and fill it straight into the editor (bookmarklet remains available as a fallback)
 - Send editor content to ZenMark (https://zenmark-bxx.pages.dev) in one click to read or auto-read aloud in a new tab
 - Convert Markdown to clean plain text with one click
-- Transform Markdown content into beautiful images
+- Transform Markdown content into beautiful images with three layout modes (via the "图片版式" dropdown, default "移动端长图"):
+  - **Mobile long image** (default): 390px logical width × 2 = 780px PNG, 17px body text, 20px padding, no window title bar — readable on a phone without zooming; auto-splits at natural boundaries when too tall
+  - **Mobile paged images**: same width, each page up to ~1100px tall, split at natural block boundaries, saved as `name-01.png`, `-02.png`…
+  - **Wide image**: the original 1200px desktop layout (2400px wide output)
+  - In mobile modes, long code lines wrap, table cells wrap, oversized math formulas scale down; the style preview narrows to 390px so it matches the export
 - Export the rendered document as PDF (download a file, or copy rich text into other apps)
 - Multiple theme styles (Sunset, Ocean, Forest, Lavender, Peach)
 - Real-time preview

@@ -905,6 +905,10 @@ async function sendEditorToZenMark(autoRead = false) {
 // 初始化应用
 async function initApp() {
     try {
+        // 通过扩展图标/书签带入内容时，不要再用剪贴板内容自动填充（避免抓取期间被剪贴板内容抢占）
+        const startupParams = new URLSearchParams(window.location.search);
+        const shouldSkipClipboardAutoLoad = startupParams.has('fetch') || startupParams.has('incoming');
+
         // 先获取 DOM 元素
         editor = document.getElementById('editor');
         preview = document.getElementById('preview');
@@ -1240,8 +1244,14 @@ async function initApp() {
         // 初始化主题
         updateTheme();
 
-        // 尝试自动读取剪贴板内容
+        // 初始化图片版式（默认移动端长图）
+        initImageMode();
+
+        // 尝试自动读取剪贴板内容（由扩展图标/书签带入内容时跳过）
         setTimeout(() => {
+            if (shouldSkipClipboardAutoLoad) {
+                return;
+            }
             if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
                 return;
             }
@@ -1276,6 +1286,8 @@ async function initApp() {
                 button.classList.add('active');
                 const tabId = button.getAttribute('data-tab');
                 document.getElementById(`${tabId}-preview`).classList.add('active');
+                // 两个 Tab 的内容高度不同，切换后按编辑器位置重新对齐滚动（并排布局下生效）
+                syncPreviewScrollFromEditor();
             });
         });
 
@@ -1390,6 +1402,9 @@ function updatePreview() {
 
     // 1. 获取原始内容
     let content = editor.value;
+    const isEmptyEditor = !content.trim();
+    // 只有输入框确实为空时才显示空状态提示（避免「仅复制推理过程」等场景导出空白图时带上提示文字）
+    preview.classList.toggle('is-empty', isEmptyEditor);
 
     // 2. 预处理表格中的换行符问题
     // 将 "\n<br>" 或 "<br>\n" 甚至 "\n<br>\n" 替换为单纯的 "<br>"
@@ -1419,6 +1434,7 @@ function updatePreview() {
     try {
         const previewText = document.getElementById('previewText');
         if (!previewText) return;
+        previewText.classList.toggle('is-empty', isEmptyEditor);
 
         const plainText = editor.value
             .replace(/<think>([\s\S]*?)<\/think>/g, (match, p1) => {
@@ -1441,6 +1457,9 @@ function updatePreview() {
     } catch (err) {
         console.error('纯文本预览渲染失败:', err);
     }
+
+    // 左右并排时，重渲染后按编辑区当前位置重新对齐预览滚动位置（避免每次输入预览都跳回顶部）
+    syncPreviewScrollFromEditor();
 }
 
 // 将按钮事件处理函数定义为全局函数
@@ -1499,118 +1518,6 @@ document.getElementById('onlyThinking').addEventListener('change', function(e) {
         document.getElementById('includeThinking').disabled = false;
     }
 });
-window.copyAsImage = async function() {
-    if (!html2canvas) return;
-    try {
-        const previewContainer = document.querySelector('.preview-container').cloneNode(true);
-        const preview = previewContainer.querySelector('#preview');
-        
-        // 应用推理过程过滤
-        const includeThinking = document.getElementById('includeThinking').checked;
-        const onlyThinking = document.getElementById('onlyThinking').checked;
-        
-        if (onlyThinking) {
-            // 仅保留推理部分
-            const thinkingSections = preview.querySelectorAll('.thinking-section');
-            preview.innerHTML = '';
-            thinkingSections.forEach(section => preview.appendChild(section));
-        } else if (!includeThinking) {
-            // 移除所有推理部分
-            preview.querySelectorAll('.thinking-section').forEach(el => el.remove());
-        }
-        
-        previewContainer.style.position = 'fixed';
-        previewContainer.style.left = '-9999px';
-        previewContainer.style.top = '0';
-        previewContainer.style.width = '1200px';
-        previewContainer.style.height = 'auto';
-        
-        document.body.appendChild(previewContainer);
-        
-        // 等待一下确保样式已经应用
-        await new Promise(resolve => setTimeout(resolve, 100));
-    
-        const canvas = await html2canvas(previewContainer, {
-            backgroundColor: '#ffffff',
-            scale: 2,
-            logging: false,
-            useCORS: true,
-            allowTaint: true,
-            windowWidth: 1200,
-            height: previewContainer.scrollHeight, // 使用实际滚动高度
-            width: 1200
-        });
-    
-        document.body.removeChild(previewContainer);
-    
-        canvas.toBlob(async (blob) => {
-            try {
-                await navigator.clipboard.write([
-                    new ClipboardItem({
-                        'image/png': blob
-                    })
-                ]);
-                alert('图片已复制到剪贴板！');
-            } catch (err) {
-                console.error('复制到剪贴板失败:', err);
-                alert('复制到剪贴板失败，请使用保存为图片功能');
-            }
-        });
-    } catch (err) {
-        console.error('生成图片失败:', err);
-        alert('生成图片失败');
-    }
-}
-
-window.saveAsImage = async function() {
-    if (!html2canvas) return;
-    try {
-        const previewContainer = document.querySelector('.preview-container').cloneNode(true);
-        const preview = previewContainer.querySelector('#preview');
-        
-        // 应用推理过程过滤
-        const includeThinking = document.getElementById('includeThinking').checked;
-        const onlyThinking = document.getElementById('onlyThinking').checked;
-        
-        if (onlyThinking) {
-            // 仅保留推理部分
-            const thinkingSections = preview.querySelectorAll('.thinking-section');
-            preview.innerHTML = '';
-            thinkingSections.forEach(section => preview.appendChild(section));
-        } else if (!includeThinking) {
-            // 移除所有推理部分
-            preview.querySelectorAll('.thinking-section').forEach(el => el.remove());
-        }
-        
-        previewContainer.style.position = 'fixed';
-        previewContainer.style.left = '-9999px';
-        previewContainer.style.top = '0';
-        
-        document.body.appendChild(previewContainer);
-    
-        const canvas = await html2canvas(previewContainer, {
-            backgroundColor: '#ffffff',
-            scale: 2,
-            logging: false,
-            useCORS: true,
-            allowTaint: true
-        });
-    
-        document.body.removeChild(previewContainer);
-    
-        // 创建下载链接
-        const url = canvas.toDataURL('image/png');
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = '吉光片语.png';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-    } catch (err) {
-        console.error('保存图片失败:', err);
-        alert('保存图片失败');
-    }
-}
 
 // ====== 导出 PDF（基于“样式预览”中渲染后的 HTML 文档） ======
 const PDF_PAGE = { width: 210, height: 297, margin: 10 }; // A4 纵向，单位 mm
@@ -1654,7 +1561,11 @@ async function createExportClone(width, options = {}) {
 
     const container = source.cloneNode(true);
     const header = container.querySelector('.window-header');
-    if (header) header.remove();
+    // 默认去掉窗口装饰条（PDF 导出、移动端图片导出）；宽屏图片导出保留原有外观
+    if (header && !options.keepHeader) header.remove();
+
+    // 移动端版式：覆盖一套适配手机宽度的排版样式（与预览共用，所见即所得）
+    container.classList.toggle('mobile-export', !!options.mobile);
 
     const previewEl = container.querySelector('#preview');
     const includeThinking = document.getElementById('includeThinking').checked;
@@ -1699,7 +1610,46 @@ async function createExportClone(width, options = {}) {
     await waitForCloneImages(container);
     await new Promise(resolve => setTimeout(resolve, 80));
 
+    // 移动端宽度下，超宽的行间公式等比缩小，避免被裁掉右侧
+    if (options.mobile) shrinkOversizedMath(container);
+
     return container;
+}
+
+// 把宽度超出内容区的 KaTeX 行间公式按比例缩小（通过调整字号，布局高度同步收缩）
+function shrinkOversizedMath(container) {
+    const previewEl = container.querySelector('#preview');
+    if (!previewEl) return;
+    const style = getComputedStyle(previewEl);
+    const contentWidth = previewEl.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (!(contentWidth > 0)) return;
+
+    previewEl.querySelectorAll('.katex-display').forEach(display => {
+        const katexEl = display.querySelector('.katex');
+        if (!katexEl) return;
+
+        // display 模式下 .katex 是铺满宽度的块级元素，真实公式宽度要综合 scrollWidth 和内部 .base 的总跨度
+        for (let i = 0; i < 3; i++) {
+            let width = Math.max(katexEl.scrollWidth, katexEl.getBoundingClientRect().width);
+            const bases = katexEl.querySelectorAll('.base');
+            if (bases.length) {
+                let minLeft = Infinity;
+                let maxRight = -Infinity;
+                bases.forEach(base => {
+                    const rect = base.getBoundingClientRect();
+                    if (rect.width === 0 && rect.height === 0) return;
+                    minLeft = Math.min(minLeft, rect.left);
+                    maxRight = Math.max(maxRight, rect.right);
+                });
+                if (maxRight > minLeft) width = Math.max(width, maxRight - minLeft);
+            }
+            if (width <= contentWidth + 1) break;
+
+            const currentFontSize = parseFloat(getComputedStyle(display).fontSize);
+            const ratio = contentWidth / width;
+            display.style.fontSize = `${Math.max(8, currentFontSize * ratio * 0.98)}px`;
+        }
+    });
 }
 
 // 收集自然分页点（段落、标题、代码块等的底部位置），尽量避免把一行切到两页
@@ -1798,6 +1748,336 @@ function sliceCanvasToPdf(canvas, pdf, cutInfo) {
 
     return pageIndex;
 }
+
+// ====== 导出图片（宽屏宽图 / 移动端长图 / 移动端分页图） ======
+const IMAGE_MODE_STORAGE_KEY = 'markdownElegance.imageMode';
+const IMAGE_EXPORT_CONFIG = {
+    // 宽屏宽图：保持原有 1200px 桌面版式
+    wide: { width: 1200, scale: 2, mobile: false, keepHeader: true },
+    // 移动端长图：390px 逻辑宽度 × 2 = 780px 输出，整篇一张；超过画布安全高度时自动分页
+    'mobile-long': { width: 390, scale: 2, mobile: true, keepHeader: false, maxSingleCssHeight: 7500 },
+    // 移动端分页图：每张不超过约 1100 CSS px（780×2200px 左右），按自然切点分页
+    'mobile-pages': { width: 390, scale: 2, mobile: true, keepHeader: false, pageMaxCssHeight: 1100 }
+};
+let imageExportInProgress = false;
+
+function getImageMode() {
+    const select = document.getElementById('imageModeSelect');
+    const value = select ? select.value : 'mobile-long';
+    return IMAGE_EXPORT_CONFIG[value] ? value : 'mobile-long';
+}
+
+// 预览区与导出图片保持同一版式：移动端模式收窄为 390px 手机宽度，宽屏恢复自适应
+function applyImageModeToPreview() {
+    const container = document.querySelector('.preview-container');
+    if (!container) return;
+    const isMobile = getImageMode() !== 'wide';
+    container.classList.toggle('mobile-export', isMobile);
+    container.style.width = isMobile ? '390px' : '';
+    // Tab 容器跟预览卡片同宽并居中（切到纯文本预览时由 CSS :has 恢复全宽）
+    const tabs = document.querySelector('.preview-tabs');
+    if (tabs) tabs.classList.toggle('is-narrow', isMobile);
+    // 宽屏宽图要保持 1200px 版式的所见即所得，左右两列放不下：自动退回上下排版
+    const layout = document.querySelector('.container');
+    if (layout) layout.classList.toggle('layout-stacked', !isMobile);
+    // 布局切换后按新布局重新对齐一次滚动
+    syncPreviewScrollFromEditor();
+}
+
+// ====== 编辑器 ↔ 预览的滚动联动（左右并排布局下生效） ======
+// 两个方向各自按 scrollTop / (scrollHeight - clientHeight) 的比例驱动对侧。
+// 只做比例映射：marked 不提供「源码行号 → 预览元素」的映射，逐行同步成本高、收益小。
+let editorScrollEcho = null;  // 由预览反向写入 editor.scrollTop 的目标值（用于忽略自己触发的 scroll 事件）
+let previewScrollEcho = null; // 由编辑器正向写入预览 scrollTop 的目标值
+
+function isSideBySideLayout() {
+    const layout = document.querySelector('.container');
+    if (!layout || layout.classList.contains('layout-stacked')) return false;
+    // 是否并排由 CSS 决定（grid = 并排，flex = 上下回退），这里读计算样式而不是重复写断点
+    return getComputedStyle(layout).display === 'grid';
+}
+
+function getPreviewScroller() {
+    return document.querySelector('.preview-tabs .tab-content');
+}
+
+function syncPreviewScrollFromEditor() {
+    if (!isSideBySideLayout() || !editor) return;
+    const scroller = getPreviewScroller();
+    if (!scroller) return;
+    const editorRange = editor.scrollHeight - editor.clientHeight;
+    const previewRange = scroller.scrollHeight - scroller.clientHeight;
+    if (editorRange <= 0 || previewRange <= 0) return;
+    const next = (editor.scrollTop / editorRange) * previewRange;
+    if (Math.abs(scroller.scrollTop - next) < 1) return;
+    previewScrollEcho = next;
+    scroller.scrollTop = next;
+}
+
+function handleEditorScrollSync() {
+    if (editorScrollEcho !== null) {
+        const isEcho = Math.abs(editor.scrollTop - editorScrollEcho) < 1;
+        editorScrollEcho = null;
+        if (isEcho) return;
+    }
+    syncPreviewScrollFromEditor();
+}
+
+function handlePreviewScrollSync(event) {
+    const scroller = event.currentTarget;
+    if (previewScrollEcho !== null) {
+        const isEcho = Math.abs(scroller.scrollTop - previewScrollEcho) < 1;
+        previewScrollEcho = null;
+        if (isEcho) return;
+    }
+    if (!isSideBySideLayout() || !editor) return;
+    const editorRange = editor.scrollHeight - editor.clientHeight;
+    const previewRange = scroller.scrollHeight - scroller.clientHeight;
+    if (editorRange <= 0 || previewRange <= 0) return;
+    const next = (scroller.scrollTop / previewRange) * editorRange;
+    if (Math.abs(editor.scrollTop - next) < 1) return;
+    editorScrollEcho = next;
+    editor.scrollTop = next;
+}
+
+(function initScrollSync() {
+    const editorEl = document.getElementById('editor');
+    const scroller = getPreviewScroller();
+    if (!editorEl || !scroller) return;
+    editorEl.addEventListener('scroll', handleEditorScrollSync, { passive: true });
+    scroller.addEventListener('scroll', handlePreviewScrollSync, { passive: true });
+})();
+
+function handleImageModeChange() {
+    try {
+        localStorage.setItem(IMAGE_MODE_STORAGE_KEY, getImageMode());
+    } catch (e) { /* 忽略存储不可用 */ }
+    applyImageModeToPreview();
+}
+
+function initImageMode() {
+    const select = document.getElementById('imageModeSelect');
+    if (!select) return;
+
+    let saved = '';
+    try { saved = localStorage.getItem(IMAGE_MODE_STORAGE_KEY) || ''; } catch (e) { /* 忽略存储不可用 */ }
+    if (IMAGE_EXPORT_CONFIG[saved]) select.value = saved;
+
+    select.removeEventListener('change', handleImageModeChange);
+    select.addEventListener('change', handleImageModeChange);
+    applyImageModeToPreview();
+}
+
+// 收集移动端分页用的自然切点：
+// - 切点只取段落/列表项/代码块/表格行等的底部；标题底部不作为切点，避免标题孤悬页底
+// - 记录图片、代码块、表格等纵向范围，理想切点落在其中时整块推到下一张
+function collectMobileCutInfo(container) {
+    const containerRect = container.getBoundingClientRect();
+    const top = containerRect.top;
+    const total = containerRect.height || container.scrollHeight;
+    const points = [];
+    const spans = [];
+
+    container.querySelectorAll('p,li,pre,blockquote,ul,ol,table,tr,hr,figure').forEach(el => {
+        const bottom = el.getBoundingClientRect().bottom - top;
+        if (bottom > 0 && bottom < total) points.push(bottom);
+    });
+
+    container.querySelectorAll('img,pre,table,figure').forEach(el => {
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 0) {
+            spans.push({ top: rect.top - top, bottom: rect.bottom - top });
+        }
+    });
+
+    points.sort((a, b) => a - b);
+    return { points, total, spans };
+}
+
+// 按自然切点计算每张图片的纵向范围（CSS px）：优先在段落边界切，不切穿图片/代码块/表格，页高允许下探到 65%
+function computeImagePageRanges(cutInfo, totalHeight, maxSliceCssHeight) {
+    const maxSlice = Math.max(1, Math.floor(maxSliceCssHeight));
+    const total = Math.max(1, Math.round(totalHeight));
+    const points = cutInfo ? cutInfo.points.map(p => Math.round(p)) : [];
+    const spans = cutInfo && cutInfo.spans
+        ? cutInfo.spans.map(span => ({ top: Math.round(span.top), bottom: Math.round(span.bottom) }))
+        : [];
+    const findSpanAt = (pos) => spans.find(span => pos > span.top && pos < span.bottom) || null;
+
+    const ranges = [];
+    let offsetY = 0;
+
+    while (offsetY < total) {
+        let sliceHeight = Math.min(maxSlice, total - offsetY);
+
+        if (offsetY + sliceHeight < total) {
+            const idealCut = offsetY + sliceHeight;
+            const minCut = offsetY + Math.floor(maxSlice * 0.65);
+
+            // 理想切点落在图片/代码块/表格中，且整块能放进一张：把切点前移到该块顶部
+            let limitCut = idealCut;
+            const spanning = findSpanAt(idealCut);
+            if (spanning && (spanning.bottom - spanning.top) <= maxSlice) {
+                if (spanning.top > offsetY + 8) {
+                    limitCut = spanning.top;
+                }
+            }
+
+            const candidateMin = limitCut < idealCut ? offsetY : minCut;
+            let bestCut = 0;
+            for (const point of points) {
+                if (point > candidateMin + 8 && point <= limitCut && point > bestCut && !findSpanAt(point)) {
+                    bestCut = point;
+                }
+            }
+            if (!bestCut && limitCut > offsetY + 8) {
+                bestCut = limitCut;
+            }
+            if (bestCut > offsetY + 8) sliceHeight = bestCut - offsetY;
+        }
+
+        ranges.push({ start: offsetY, end: offsetY + sliceHeight });
+        offsetY += sliceHeight;
+    }
+
+    return ranges;
+}
+
+// 统一的图片渲染入口：按当前图片版式生成一张或多张画布
+// 移动端按页范围逐张渲染（html2canvas 的 y/height 裁剪），避免整张超长画布超过浏览器 canvas 尺寸上限
+async function generateExportImages(mode) {
+    const config = IMAGE_EXPORT_CONFIG[mode] || IMAGE_EXPORT_CONFIG['mobile-long'];
+    const container = await createExportClone(config.width, {
+        mobile: config.mobile,
+        keepHeader: config.keepHeader
+    });
+    if (!container) throw new Error('找不到预览容器');
+
+    const renderWindow = (y, height) => html2canvas(container, {
+        backgroundColor: '#ffffff',
+        scale: config.scale,
+        logging: false,
+        useCORS: true,
+        allowTaint: true,
+        windowWidth: config.width,
+        width: config.width,
+        x: 0,
+        y,
+        height
+    });
+
+    try {
+        if (!config.mobile) {
+            // 宽屏宽图：保持整张渲染
+            const canvas = await renderWindow(0, container.scrollHeight);
+            return { mode, canvases: [canvas] };
+        }
+
+        const cutInfo = collectMobileCutInfo(container);
+        const totalHeight = Math.ceil(cutInfo.total || container.scrollHeight);
+
+        let ranges;
+        if (mode === 'mobile-pages') {
+            ranges = computeImagePageRanges(cutInfo, totalHeight, config.pageMaxCssHeight);
+        } else if (totalHeight > config.maxSingleCssHeight) {
+            // 移动端长图：高度超出安全上限时自动分页
+            ranges = computeImagePageRanges(cutInfo, totalHeight, config.maxSingleCssHeight);
+        } else {
+            ranges = [{ start: 0, end: totalHeight }];
+        }
+
+        const canvases = [];
+        for (const range of ranges) {
+            const canvas = await renderWindow(range.start, range.end - range.start);
+            canvases.push(canvas);
+        }
+        return { mode, canvases };
+    } finally {
+        container.remove();
+    }
+}
+
+function canvasToPngBlob(canvas) {
+    return new Promise((resolve, reject) => {
+        canvas.toBlob(blob => {
+            if (blob) resolve(blob);
+            else reject(new Error('图片编码失败'));
+        }, 'image/png');
+    });
+}
+
+window.copyAsImage = async function() {
+    if (!html2canvas || imageExportInProgress) return;
+    if (!editor || !editor.value.trim()) {
+        alert('没有可以导出的内容');
+        return;
+    }
+    imageExportInProgress = true;
+    try {
+        const result = await generateExportImages(getImageMode());
+        const blob = await canvasToPngBlob(result.canvases[0]);
+
+        try {
+            await navigator.clipboard.write([
+                new ClipboardItem({ 'image/png': blob })
+            ]);
+        } catch (err) {
+            console.error('复制到剪贴板失败:', err);
+            alert('复制到剪贴板失败，请使用保存为图片功能');
+            return;
+        }
+
+        if (result.canvases.length > 1) {
+            alert(`内容较长，已分为 ${result.canvases.length} 张；剪贴板一次只能放一张，已复制第 1 张。\n要保存完整分页，请使用「保存为图片」。`);
+        } else {
+            alert('图片已复制到剪贴板！');
+        }
+    } catch (err) {
+        console.error('生成图片失败:', err);
+        alert('生成图片失败');
+    } finally {
+        imageExportInProgress = false;
+    }
+};
+
+window.saveAsImage = async function() {
+    if (!html2canvas || imageExportInProgress) return;
+    if (!editor || !editor.value.trim()) {
+        alert('没有可以导出的内容');
+        return;
+    }
+    imageExportInProgress = true;
+    try {
+        const result = await generateExportImages(getImageMode());
+        const baseName = getExportBaseName() || '吉光片语';
+        const total = result.canvases.length;
+
+        for (let i = 0; i < total; i++) {
+            const blob = await canvasToPngBlob(result.canvases[i]);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = total > 1
+                ? `${baseName}-${String(i + 1).padStart(2, '0')}.png`
+                : `${baseName}.png`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 5000);
+            // 连续下载多张时稍作间隔，避免被浏览器合并/拦截
+            if (i < total - 1) await new Promise(resolve => setTimeout(resolve, 200));
+        }
+
+        if (total > 1) {
+            alert(`已生成并下载 ${total} 张图片。`);
+        }
+    } catch (err) {
+        console.error('保存图片失败:', err);
+        alert('保存图片失败');
+    } finally {
+        imageExportInProgress = false;
+    }
+};
 
 // 选项一：直接导出一个 PDF 文件
 window.exportAsPdfFile = async function() {
@@ -1947,7 +2227,8 @@ const themes = {
     },
     ocean: {
         background: 'linear-gradient(120deg, #209cff 0%, #68e0cf 100%)',
-        textColor: '#2c3e50'
+        // 渐变左端 #209cff 较深：#2c3e50 只有 3.8:1，加深到 #16232e 后为 5.5:1（WCAG AA）
+        textColor: '#16232e'
     },
     forest: {
         background: 'linear-gradient(120deg, #d4fc79 0%, #96e6a1 100%)',
@@ -1984,78 +2265,8 @@ document.getElementById('themeSelect').addEventListener('change', updateTheme);
 // 初始化主题
 updateTheme();
 
-// 修改 copyAsImage 函数，使用已有的预览容器样式
-async function copyAsImage() {
-    try {
-        const previewContainer = document.querySelector('.preview-container').cloneNode(true);
-        previewContainer.style.position = 'fixed';
-        previewContainer.style.left = '-9999px';
-        previewContainer.style.top = '0';
-        
-        document.body.appendChild(previewContainer);
-    
-        const canvas = await html2canvas(previewContainer, {
-            backgroundColor: '#ffffff',
-            scale: 2,
-            logging: false,
-            useCORS: true,
-            allowTaint: true
-        });
-    
-        document.body.removeChild(previewContainer);
-    
-        canvas.toBlob(async (blob) => {
-            try {
-                await navigator.clipboard.write([
-                    new ClipboardItem({
-                        'image/png': blob
-                    })
-                ]);
-                alert('图片已复制到剪贴板！');
-            } catch (err) {
-                console.error('复制到剪贴板失败:', err);
-                alert('复制到剪贴板失败，请使用保存为图片功能');
-            }
-        });
-    } catch (err) {
-        console.error('生成图片失败:', err);
-        alert('生成图片失败');
-    }
-}
-
-// 添加保存图片函数
-async function saveAsImage() {
-    try {
-        const previewContainer = document.querySelector('.preview-container').cloneNode(true);
-        previewContainer.style.position = 'fixed';
-        previewContainer.style.left = '-9999px';
-        previewContainer.style.top = '0';
-        
-        document.body.appendChild(previewContainer);
-    
-        const canvas = await html2canvas(previewContainer, {
-            backgroundColor: '#ffffff',
-            scale: 2,
-            logging: false,
-            useCORS: true,
-            allowTaint: true
-        });
-    
-        document.body.removeChild(previewContainer);
-    
-        // 创建下载链接
-        const url = canvas.toDataURL('image/png');
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = '吉光片语.png';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-    } catch (err) {
-        console.error('保存图片失败:', err);
-        alert('保存图片失败');
-    }
-}
+// 初始化图片版式（默认移动端长图；脚本在 body 末尾加载，此时 DOM 已就绪）
+initImageMode();
 
 // 添加修复格式并复制函数
 window.fixAndCopyMarkdown = async function() {

@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "吉光片语",
-    "version": "1.7",
+    "version": "1.8",
     "description": "将剪贴板中的 Markdown 内容转换为纯文本或图片，并在粘贴时自动检查、修复格式",
     "permissions": [
         "clipboardRead",

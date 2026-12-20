@@ -5,6 +5,10 @@ function isWebPageUrl(url) {
   return typeof url === 'string' && /^https?:\/\//i.test(url);
 }
 
+function isOwnEditorPage(url) {
+  return typeof url === 'string' && url.startsWith(chrome.runtime.getURL('index.html'));
+}
+
 function openBlankEditor() {
   chrome.tabs.create({ url: 'index.html' });
 }
@@ -15,10 +19,22 @@ function openWebPageAsMarkdown(url) {
   });
 }
 
+let lastActionClickAt = 0;
+
 // 左键点击扩展图标：网页页面直接转换并填入；其他页面（新标签页、chrome:// 等）打开空白编辑器
 chrome.action.onClicked.addListener((tab) => {
+  const now = Date.now();
+  // 防止双击或抓取等待期间重复点击，多开一个空白插件页
+  if (now - lastActionClickAt < 800) return;
+  lastActionClickAt = now;
+
   if (tab && isWebPageUrl(tab.url)) {
     openWebPageAsMarkdown(tab.url);
+  } else if (tab && isOwnEditorPage(tab.url)) {
+    // 已经在本插件的编辑页上，保持当前页面，不再新开标签页
+    if (typeof tab.id === 'number' && chrome.tabs.update) {
+      chrome.tabs.update(tab.id, { active: true });
+    }
   } else {
     openBlankEditor();
   }
