@@ -16,6 +16,8 @@ const AUTO_FIX_STORAGE_KEY = 'markdownElegance.autoFixOnPaste';
 const LINT_PANEL_HIDE_DELAY = 15000;
 const PENDING_MARKDOWN_KEY = 'markdownElegance.pendingIncoming';
 const PENDING_MARKDOWN_MAX_AGE = 10 * 60 * 1000;
+const ZENMARK_API_URL = 'https://zenmark-bxx.pages.dev/api/read';
+const ZENMARK_REQUEST_TIMEOUT = 8000;
 let remoteFetchInProgress = false;
 
 // 自动修复历史：每条记录修复前后的完整文本与选区，用于「撤销修复」
@@ -674,6 +676,39 @@ function showTooltip(x, y, message = 'Copied!') {
     }, 1000);
 }
 
+// defuddle.md 会在顶部附带 YAML frontmatter；去掉作者、来源等元信息，只把标题保留为二级标题
+function stripFrontmatter(markdown) {
+    if (typeof markdown !== 'string') return markdown;
+    const text = markdown.replace(/^\uFEFF/, '');
+    const match = text.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/);
+    if (!match) return markdown;
+    // 只处理确实是 YAML 键值结构的头部，避免误伤以 --- 开头的普通 Markdown
+    if (!/^[A-Za-z][A-Za-z0-9_-]*[ \t]*:/m.test(match[1])) return markdown;
+
+    let title = '';
+    const titleMatch = match[1].match(/^title[ \t]*:[ \t]*(.*)$/m);
+    if (titleMatch) {
+        const raw = titleMatch[1].trim();
+        if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+            try {
+                title = JSON.parse(raw);
+            } catch (error) {
+                title = raw.slice(1, -1);
+            }
+        } else if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
+            title = raw.slice(1, -1).replace(/''/g, "'");
+        } else {
+            title = raw;
+        }
+        title = String(title).replace(/\s+/g, ' ').trim();
+    }
+
+    const body = text.slice(match[0].length).replace(/^(?:[ \t]*\r?\n)+/, '');
+    const heading = title ? '## ' + title : '';
+    if (heading && body) return heading + '\n\n' + body;
+    return heading || body;
+}
+
 // 把外部传入的 Markdown（书签脚本抓取 / 其他入口）填入输入框并刷新预览
 function applyIncomingMarkdown(markdown) {
     if (!editor || typeof markdown !== 'string' || !markdown.trim()) return false;
@@ -681,14 +716,15 @@ function applyIncomingMarkdown(markdown) {
     clearActiveLocalFile();
     resetRepairHistory();
 
-    let loadedText = markdown;
-    if (isAutoFixEnabled() && looksLikeMarkdown(markdown)) {
-        loadedText = repairMarkdownText(markdown).text;
+    const cleaned = stripFrontmatter(markdown);
+    let loadedText = cleaned;
+    if (isAutoFixEnabled() && looksLikeMarkdown(cleaned)) {
+        loadedText = repairMarkdownText(cleaned).text;
     }
 
     editor.value = loadedText;
     updatePreview();
-    if (loadedText !== markdown) recordRepair(markdown, loadedText, 0, 0);
+    if (loadedText !== cleaned) recordRepair(cleaned, loadedText, 0, 0);
     return true;
 }
 
@@ -795,6 +831,74 @@ async function loadFetchedMarkdown() {
             }
         }
         return false;
+    }
+}
+
+// 取出当前打开文件的文件名作为标题；没有打开本地文件时留空，交给 ZenMark 从正文里提取标题
+function getZenMarkTitle() {
+    if (!activeFilePath) return '';
+    const base = activeFilePath.split('/').pop() || '';
+    return base.replace(/\.(md|markdown)$/i, '').trim();
+}
+
+// 把输入框里的 Markdown 通过 ZenMark 的 /api/read 接口发过去，并在新标签页打开阅读 / 朗读
+async function sendEditorToZenMark(autoRead = false) {
+    if (!editor) return;
+    const text = editor.value;
+    if (!text || !text.trim()) {
+        alert('输入框中还没有内容，请先粘贴或抓取 Markdown。');
+        return;
+    }
+
+    const btn = document.getElementById('zenmarkBtn');
+    const originalLabel = btn ? btn.textContent : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = '正在发送…';
+    }
+
+    try {
+        const fetchOptions = {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            body: JSON.stringify({
+                text,
+                title: getZenMarkTitle(),
+                autoRead: !!autoRead
+            })
+        };
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) {
+            fetchOptions.signal = AbortSignal.timeout(ZENMARK_REQUEST_TIMEOUT);
+        }
+
+        let response;
+        try {
+            response = await fetch(ZENMARK_API_URL, fetchOptions);
+        } catch (error) {
+            if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+                throw new Error('请求超时');
+            }
+            throw new Error('无法连接 ZenMark 服务');
+        }
+
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data || !data.success || !data.url) {
+            throw new Error((data && data.error) || ('接口返回 HTTP ' + response.status));
+        }
+
+        if (typeof chrome !== 'undefined' && chrome.tabs && typeof chrome.tabs.create === 'function') {
+            chrome.tabs.create({ url: data.url });
+        } else {
+            window.open(data.url, '_blank', 'noopener');
+        }
+    } catch (error) {
+        const message = error && error.message ? error.message : String(error);
+        alert('发送到 ZenMark 失败：' + message + '\n\n请检查网络连接，或确认 ZenMark 线上服务可访问：https://zenmark-bxx.pages.dev');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = originalLabel;
+        }
     }
 }
 
@@ -1067,6 +1171,34 @@ async function initApp() {
                 if (!exportMenu.contains(event.target)) {
                     exportPdfMenu.hidden = true;
                     exportPdfBtn.setAttribute('aria-expanded', 'false');
+                }
+            });
+        }
+
+        // 发送到 ZenMark 菜单
+        const zenmarkMenu = document.getElementById('zenmarkMenu');
+        const zenmarkBtn = document.getElementById('zenmarkBtn');
+        const zenmarkMenuList = document.getElementById('zenmarkMenuList');
+        if (zenmarkMenu && zenmarkBtn && zenmarkMenuList) {
+            zenmarkBtn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                const willShow = zenmarkMenuList.hidden;
+                zenmarkMenuList.hidden = !willShow;
+                zenmarkBtn.setAttribute('aria-expanded', String(willShow));
+            });
+
+            zenmarkMenuList.addEventListener('click', (event) => {
+                const target = event.target.closest('button[data-zenmark]');
+                if (!target) return;
+                zenmarkMenuList.hidden = true;
+                zenmarkBtn.setAttribute('aria-expanded', 'false');
+                sendEditorToZenMark(target.dataset.zenmark === 'read-aloud');
+            });
+
+            document.addEventListener('click', (event) => {
+                if (!zenmarkMenu.contains(event.target)) {
+                    zenmarkMenuList.hidden = true;
+                    zenmarkBtn.setAttribute('aria-expanded', 'false');
                 }
             });
         }
@@ -1498,6 +1630,23 @@ function getExportBaseName() {
     return (base || '吉光片语').replace(/[\\/:*?"<>|：？＊＂＜＞｜＼]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60);
 }
 
+// 等待克隆容器里的图片加载完成（设置超时，避免远程图片卡住导出）
+function waitForCloneImages(container, timeoutMs = 3000) {
+    const images = Array.from(container.querySelectorAll('img'));
+    if (!images.length) return Promise.resolve();
+
+    const waits = images.map(img => {
+        if (img.complete) return Promise.resolve();
+        return new Promise(resolve => {
+            const done = () => resolve();
+            img.addEventListener('load', done, { once: true });
+            img.addEventListener('error', done, { once: true });
+            setTimeout(done, timeoutMs);
+        });
+    });
+    return Promise.all(waits);
+}
+
 // 克隆一份“样式预览”，按导出宽度重新排版（不影响页面上显示的内容）
 async function createExportClone(width, options = {}) {
     const source = document.querySelector('.preview-container');
@@ -1547,25 +1696,35 @@ async function createExportClone(width, options = {}) {
     if (document.fonts && document.fonts.ready) {
         try { await document.fonts.ready; } catch (e) { /* 忽略字体等待失败 */ }
     }
+    await waitForCloneImages(container);
     await new Promise(resolve => setTimeout(resolve, 80));
 
     return container;
 }
 
 // 收集自然分页点（段落、标题、代码块等的底部位置），尽量避免把一行切到两页
+// 同时记录图片的纵向范围，防止分页线从图片中间穿过
 function collectCutCandidates(container) {
     const containerRect = container.getBoundingClientRect();
     const top = containerRect.top;
     const total = containerRect.height || container.scrollHeight;
     const points = [];
+    const images = [];
 
     container.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,table,tr,hr,figure,img,ul,ol,div').forEach(el => {
         const bottom = el.getBoundingClientRect().bottom - top;
         if (bottom > 0 && bottom < total) points.push(bottom);
     });
 
+    container.querySelectorAll('img').forEach(img => {
+        const rect = img.getBoundingClientRect();
+        if (rect.height > 0) {
+            images.push({ top: rect.top - top, bottom: rect.bottom - top });
+        }
+    });
+
     points.sort((a, b) => a - b);
-    return { points, total };
+    return { points, total, images };
 }
 
 // 把渲染结果画成画布，并按 A4 分页
@@ -1576,6 +1735,10 @@ function sliceCanvasToPdf(canvas, pdf, cutInfo) {
     const pageSlicePx = Math.floor(contentHeight * pxPerMm);
     const ratio = cutInfo && cutInfo.total ? canvas.height / cutInfo.total : 1;
     const candidates = cutInfo ? cutInfo.points.map(p => Math.round(p * ratio)) : [];
+    const imageSpans = cutInfo && cutInfo.images
+        ? cutInfo.images.map(img => ({ top: Math.round(img.top * ratio), bottom: Math.round(img.bottom * ratio) }))
+        : [];
+    const findImageAt = (pos) => imageSpans.find(img => pos > img.top && pos < img.bottom) || null;
 
     let offsetY = 0;
     let pageIndex = 0;
@@ -1586,11 +1749,28 @@ function sliceCanvasToPdf(canvas, pdf, cutInfo) {
         if (offsetY + sliceHeight < canvas.height) {
             const idealCut = offsetY + sliceHeight;
             const minCut = offsetY + Math.floor(pageSlicePx * 0.7);
+
+            // 理想切点落在图片中，且图片能完整放进一页：把整张图推到下一页
+            let limitCut = idealCut;
+            const spanningImage = findImageAt(idealCut);
+            if (spanningImage && (spanningImage.bottom - spanningImage.top) <= pageSlicePx) {
+                const imageTop = spanningImage.top;
+                if (imageTop > offsetY + 8) {
+                    limitCut = imageTop;
+                }
+            }
+
+            const candidateMin = limitCut < idealCut ? offsetY : minCut;
             let bestCut = 0;
             for (const point of candidates) {
-                if (point > minCut && point <= idealCut && point > bestCut) bestCut = point;
+                if (point > candidateMin && point <= limitCut && point > bestCut && !findImageAt(point)) {
+                    bestCut = point;
+                }
             }
-            if (bestCut) sliceHeight = bestCut - offsetY;
+            if (!bestCut && limitCut < idealCut && limitCut > offsetY) {
+                bestCut = limitCut;
+            }
+            if (bestCut > offsetY) sliceHeight = bestCut - offsetY;
         }
 
         const slice = document.createElement('canvas');
@@ -1643,6 +1823,20 @@ window.exportAsPdfFile = async function() {
 
         container = await createExportClone(PDF_RENDER_WIDTH, { background: '#ffffff' });
         if (!container) throw new Error('找不到预览容器');
+
+        // 特别高的图片按单页可用高度等比缩小，避免跨页被切成两半
+        const pageSliceCssHeight = (PDF_PAGE.height - PDF_PAGE.margin * 2) * (PDF_RENDER_WIDTH / (PDF_PAGE.width - PDF_PAGE.margin * 2));
+        const maxImageHeight = Math.floor(pageSliceCssHeight - 48);
+        container.querySelectorAll('#preview img').forEach(img => {
+            if (img.getBoundingClientRect().height > maxImageHeight) {
+                img.style.maxHeight = `${maxImageHeight}px`;
+                img.style.width = 'auto';
+                img.style.height = 'auto';
+                img.style.display = 'block';
+                img.style.marginLeft = 'auto';
+                img.style.marginRight = 'auto';
+            }
+        });
 
         const cutInfo = collectCutCandidates(container);
         const canvas = await html2canvas(container, {

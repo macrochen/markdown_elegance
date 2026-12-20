@@ -131,6 +131,13 @@
             background: transparent;
         }
 
+        /* 预览与导出时图片都按容器宽度自适应，避免宽图被裁掉右侧 */
+        #preview img {
+            max-width: 100%;
+            height: auto;
+            box-sizing: border-box;
+        }
+
         /* 修改预览容器样式 */
         .preview-container {
             position: relative;
@@ -310,13 +317,15 @@
             display: inline-block;
         }
 
-        #exportPdfBtn {
+        #exportPdfBtn,
+        #zenmarkBtn {
             background: #e8f0fe;
             border-color: #1a73e8;
             color: #1a73e8;
         }
 
-        #exportPdfBtn:hover {
+        #exportPdfBtn:hover,
+        #zenmarkBtn:hover {
             background: #1a73e8;
             color: white;
         }
@@ -399,6 +408,13 @@
                 <div class="export-menu-list" id="exportPdfMenu" hidden>
                     <button type="button" data-export="file">下载 PDF 文件</button>
                     <button type="button" data-export="clipboard">复制到剪贴板（可粘贴到文档）</button>
+                </div>
+            </div>
+            <div class="export-menu" id="zenmarkMenu">
+                <button id="zenmarkBtn" type="button" aria-haspopup="true" aria-expanded="false" title="把输入框里的 Markdown 发送到 ZenMark 打开">发送到 ZenMark ▾</button>
+                <div class="export-menu-list" id="zenmarkMenuList" hidden>
+                    <button type="button" data-zenmark="read">在 ZenMark 阅读</button>
+                    <button type="button" data-zenmark="read-aloud">在 ZenMark 打开并自动朗读</button>
                 </div>
             </div>
             <button id="removeEmptyLinesBtn">删减空行</button>

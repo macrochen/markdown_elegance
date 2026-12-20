@@ -1,8 +1,48 @@
 const PENDING_MARKDOWN_KEY = 'markdownElegance.pendingIncoming';
+const OPEN_BLANK_EDITOR_MENU_ID = 'open-blank-editor';
 
-// 点击扩展图标打开主页
-chrome.action.onClicked.addListener((tab) => {
+function isWebPageUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url);
+}
+
+function openBlankEditor() {
   chrome.tabs.create({ url: 'index.html' });
+}
+
+function openWebPageAsMarkdown(url) {
+  chrome.tabs.create({
+    url: chrome.runtime.getURL('index.html?fetch=' + encodeURIComponent(url))
+  });
+}
+
+// 左键点击扩展图标：网页页面直接转换并填入；其他页面（新标签页、chrome:// 等）打开空白编辑器
+chrome.action.onClicked.addListener((tab) => {
+  if (tab && isWebPageUrl(tab.url)) {
+    openWebPageAsMarkdown(tab.url);
+  } else {
+    openBlankEditor();
+  }
+});
+
+function setupContextMenu() {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: OPEN_BLANK_EDITOR_MENU_ID,
+      title: '打开空白编辑器',
+      contexts: ['action']
+    }, () => {
+      if (chrome.runtime.lastError) {
+        console.warn('创建右键菜单失败:', chrome.runtime.lastError.message);
+      }
+    });
+  });
+}
+
+// 右键扩展图标：打开空白编辑器
+chrome.contextMenus.onClicked.addListener((info) => {
+  if (info.menuItemId === OPEN_BLANK_EDITOR_MENU_ID) {
+    openBlankEditor();
+  }
 });
 
 function getIncomingStore() {
@@ -108,7 +148,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 });
 
-// 处理扩展安装
+// 处理扩展安装 / 更新
 chrome.runtime.onInstalled.addListener(() => {
   console.log('Markdown 格式转换工具已安装');
+  setupContextMenu();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  setupContextMenu();
 });
